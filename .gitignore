@@ -46,8 +46,8 @@ playwright/.cache/
 # Scratch demo videos (e.g. from ad-hoc Playwright recordings) — not committed.
 demo/
 
-# graft's local graph cache — regenerable, not committed (run `graft build`).
-graft/
+# CodeGraph's local SQLite index — regenerable with `codegraph init`, not committed.
+.codegraph/
 
 # omp issue->PR agent driver run artifacts (.omp/agent-issue.ts) — regenerable.
 .omp/agent-runs/
