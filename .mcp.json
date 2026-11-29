@@ -1,8 +1,8 @@
 {
   "mcpServers": {
-    "graft": {
-      "command": "graft",
-      "args": ["mcp"]
+    "codegraph": {
+      "command": "codegraph",
+      "args": ["serve", "--mcp", "--no-telemetry"]
     }
   }
 }

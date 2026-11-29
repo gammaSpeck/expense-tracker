@@ -1,0 +1,5 @@
+# Show CodeGraph's MCP tool inline so agents call it without first reading its xd:// docs.
+tools:
+  xdevDocs: builtins
+  xdevInlineDevices:
+    - mcp__codegraph_*
