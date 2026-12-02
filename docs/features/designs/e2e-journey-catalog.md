@@ -64,12 +64,13 @@ The brainstorm brief, with both review rounds, is [`concepts_brief.md`](./e2e-jo
 
 3. **Evidence.** Every failed test keeps a trace. `E2E_SHOTS=1` records a screenshot for every test and `E2E_VIDEO=1` a video. The HTML report is produced locally as well as in CI.
 4. **Smaller suite, same coverage.** Delete `storage-persistence.spec.ts` and the "service worker registers" test; both are proven by other tests. The 15 filter journeys stay: `src/lib/transactionFilters.test.ts` covers only amount parsing, date-preset ranges and chip labels, not the matching rules the journeys check.
-5. **Staging check.** Every push to `main` except release-please's release commit is built on a GitHub runner without any Netlify credential, then deployed to staging with the Netlify CLI at `https://stage--gamma-expense-tracker.netlify.app`. The workflow runs the full suite and the `google-real` project against the URL that the deploy command returns, and posts a commit status named `e2e/staging` on that commit. A failed deploy is reported as `error` ("staging deploy failed"), not as a test failure.
-6. **Real Google.** One journey runs against real Google Drive with the test account: connect, set the passphrase, back up, download the file through the Drive API, import it in a fresh browser context, see the marker transaction, unlink. It runs locally from `.env`, after each staging deploy, and on demand in CI. The real refresh token never enters the browser, a trace, a video or a report.
-7. **Phone layout first, on both engines.** Every PR runs the whole suite at phone size twice: on Chromium with the Pixel 5 profile (`chromium-mobile`, the engine behind Android Chrome and Brave) and on WebKit with the iPhone 14 profile (`webkit-mobile`, the engine behind iOS Safari). The two engines run as parallel CI jobs. Tests tagged `@desktop` (sidebar navigation, layout above 1024 px, wide tables) run only at 1280×720 on Chromium in `chromium-desktop`, never at phone size and never on WebKit.
-8. **Phone.** `bun run test:e2e:device` runs the installed-app journey (launch, add an expense with the floating button, see it in the list) against the staging PWA installed from Brave on the Android phone. It refuses to run unless the page's origin is exactly `https://stage--gamma-expense-tracker.netlify.app`, whatever `E2E_ENV` or `E2E_BASE_URL` say, and blocks any navigation away from that origin.
-9. **On-demand isolation.** A plain `bun run test:e2e`, and every CI PR run, never load the `google-real` or `device` projects.
-10. **Rule for future work.** `AGENTS.md` requires that any change needing a release note also adds or updates a journey test carrying that note's annotation.
+5. **Staging check.** Every push to `main` except release-please's release commit is built on a GitHub runner without any Netlify credential, then deployed to staging with the Netlify CLI at `https://stage--gamma-expense-tracker.netlify.app`. The workflow runs the full suite on both engines against the URL that the deploy command returns, and posts a commit status named `e2e/staging` on that commit: `success`, `failure`, `error` "staging deploy failed", or `error` "superseded by a newer commit".
+6. **Release gate.** `update-release.yml` moves the `release` branch (which Netlify deploys to production) only if `e2e/staging` is `success` on the release commit's parent. Otherwise it fails with "staging tests did not pass for <sha>; production not updated".
+7. **Real Google, locally.** One journey runs against real Google Drive with the test account: connect, set the passphrase, back up, download the file through the Drive API, import it in a fresh browser context, see the marker transaction, unlink. It runs only on the developer's machine, from `.env`. The real refresh token never enters the browser, a trace, a video or a report.
+8. **Phone layout first, on both engines.** Every PR runs the whole suite at phone size twice: on Chromium with the Pixel 5 profile (`chromium-mobile`, the engine behind Android Chrome and Brave) and on WebKit with the iPhone 14 profile (`webkit-mobile`, the engine behind iOS Safari). The two engines run as parallel CI jobs. Tests tagged `@desktop` (sidebar navigation, layout above 1024 px, wide tables) run only at 1280×720 on Chromium in `chromium-desktop`, never at phone size and never on WebKit.
+9. **Phone.** `bun run test:e2e:device` runs the installed-app journey (launch, add an expense with the floating button, see it in the list) against the staging PWA installed from Brave on the Android phone. It acts only on the page whose origin is exactly `https://stage--gamma-expense-tracker.netlify.app`, whatever `E2E_ENV` or `E2E_BASE_URL` say, and its harness writes nothing on any other origin.
+10. **On-demand isolation.** A plain `bun run test:e2e`, and every CI run, never load the `google-real` or `device` projects.
+11. **Rule for future work.** `AGENTS.md` requires that any change needing a release note also adds or updates a journey test carrying that note's annotation.
 
 ## Non-Goals
 
@@ -80,15 +81,16 @@ The brainstorm brief, with both review rounds, is [`concepts_brief.md`](./e2e-jo
 - **Automating Google's sign-in and consent screens.** Checked by hand before releases with a second, personal Google account.
 - **Starting the phone PWA from ADB.** A person opens it before a run.
 - **iOS or Safari installed-app testing.** The `webkit-mobile-pwa` project tests Apple's engine in a normal tab only.
-- **A required status check on the release PR.** The developer checks `e2e/staging` on the release PR's base commit by hand.
+- **A required status check on the release PR.** The developer checks `e2e/staging` on the release PR's base commit by hand; the release gate (Goal 6) enforces it when the release is promoted.
+- **Real Google in CI.** The `google-real` journey runs only locally.
 - **Sharding.** See Future Improvements.
 - **Restore from Google Drive as an app feature, and the token-refresh credential bug.** See Future Improvements.
 - **Running anything against production on the phone.**
 
 ## Open Questions
 
-- **Author decisions pending from the review** (see [`goldfish_review_report.md`](./e2e-journey-catalog-review/goldfish_review_report.md)): D-A, how a staging result is recorded; D-B, full suite or `@smoke` on staging; D-C, keep or cut the phone project; D-D, real Google in CI or local only; D-E, gate production promotion in `update-release.yml`.
 - **CI timing of the `webkit` job.** Measured only on the developer's Mac. Resolved by the first PR 3 run.
+- **The `deploy_url` field name** in `netlify deploy --json` output. Resolved by PR 4's first run, which prints the JSON keys.
 
 ## Critical User Journeys (CUJs)
 
@@ -104,17 +106,17 @@ The users here are the developer and the CI system.
 
 - **Given**: a `refactor:` commit lands on `main`.
 - **When**: `update-staging.yml` runs.
-- **Then**: it posts `e2e/staging: pending` on the commit, builds the app without any Netlify credential, and deploys `dist/` with `netlify deploy --no-build --alias stage --json`. It then runs the full suite on both engines and the `google-real` journey against the deploy URL the command returned, and sets `e2e/staging` to `success` or `failure`. If the deploy itself fails, the status is `error` with the description "staging deploy failed". The whole deploy is visible in the Actions log.
+- **Then**: it posts `e2e/staging: pending` on the commit, builds the app without any Netlify credential, and deploys `dist/` with `netlify deploy --no-build --alias stage --json`. It then runs the full suite on both engines against the deploy URL the command returned, and sets `e2e/staging` to `success` or `failure`. If the deploy itself fails, the status is `error` "staging deploy failed"; if a newer push cancels the run, it is `error` "superseded by a newer commit". The whole deploy is visible in the Actions log.
 
-### CUJ 3: The developer checks before releasing
+### CUJ 3: A release reaches production only if its code passed on staging
 
-- **Given**: the release-please PR is open.
-- **When**: the developer opens the PR's base commit on GitHub.
-- **Then**: `e2e/staging` on that commit shows whether that exact code passed on staging, with a link to the run.
+- **Given**: the release-please PR is open, and its base commit is the latest `main` commit.
+- **When**: the developer checks `e2e/staging` on that base commit, then merges the release PR. release-please tags the release commit, and the tag push starts `update-release.yml`.
+- **Then**: `update-release.yml` reads `e2e/staging` on the release commit's parent. If it is `success`, it moves `release` to the tag and Netlify deploys production. If not (still `pending`, or `failure`, or `error`), the job fails with "staging tests did not pass for <sha>; production not updated", and production stays on the previous release; the tag and GitHub release already exist. Once staging is green, `gh run rerun <run-id>` promotes it.
 
 ### CUJ 4: The real Google journey runs without exposing the account
 
-- **Given**: `.env` holds `E2E_GOOGLE_REFRESH_TOKEN`, `E2E_GOOGLE_CLIENT_ID` and `E2E_GOOGLE_CLIENT_SECRET` for the test account.
+- **Given**: `.env` holds `E2E_GOOGLE_REFRESH_TOKEN` for the test account, next to the `VITE_GOOGLE_CLOUD_DRIVE_OAUTH2_CLIENT_ID` and `_SECRET` the local build already uses.
 - **When**: the developer runs `bun run test:e2e:google`.
 - **Then**: the journey connects Drive, backs up, downloads the backup from real Drive, imports it into a fresh browser context with the passphrase, and finds the marker transaction. The browser only ever receives `rt-fake` as its refresh token. Unlink sends `rt-fake` to a local stub, so the stored token survives. If the stored token is revoked, the run fails at once with "stored refresh token revoked or expired: create a new one".
 
@@ -122,7 +124,7 @@ The users here are the developer and the CI system.
 
 - **Given**: the staging PWA is installed from Brave on the phone and open, the phone is unlocked and connected by USB.
 - **When**: the developer runs `bun run test:e2e:device`.
-- **Then**: the run attaches to the staging page, clears that origin's IndexedDB and localStorage, runs the installed-app journey with real touch input, and attaches a screenshot to the HTML report. The production PWA's data is unchanged. If the staging PWA is not open, the run stops before the test with a message naming the missing origin.
+- **Then**: the run attaches to the staging page, clears that origin's IndexedDB and localStorage, runs the installed-app journey with real touch input, and attaches a screenshot to the HTML report. The production PWA's data is unchanged. If the staging PWA is not open, the run stops before the test with "Open the ExTrack PWA installed from https://stage--gamma-expense-tracker.netlify.app on the phone, then rerun." The `adb` port forward is removed when the run ends.
 
 ### CUJ 6: A new release note cannot go unlisted
 
@@ -161,7 +163,7 @@ Three pieces link `src/content/releaseNotes.ts` to tests:
 
 The check reads text instead of running Playwright's `--list`, so it needs no browser and runs in under a second. It checks that each note is listed, not that its test passes. Its blind spots: an annotation inside a comment, on a `test.skip`, or in a spec that only runs on demand (`drive-backup-real.spec.ts`) still counts; an annotation in a shape the regular expression doesn't match is invisible and shows as a missing id.
 
-**Rule for future changes (Goal 10).** `AGENTS.md`, next to the release-note rule, requires every new release note to be listed in one of the three ways above. The unit test enforces it on every PR.
+**Rule for future changes (Goal 11).** `AGENTS.md`, next to the release-note rule, requires every new release note to be listed in one of the three ways above. The unit test enforces it on every PR.
 
 **Journeys and areas.** A journey is one user goal, from opening the app to a result the user can see. Its title reads `user can …` or `user can't …`, makes sense without its `describe` block, and names no test data, file path, test ID or storage key. The area comes from the file name. When a spec is next touched, its tests move into their area file:
 
@@ -230,12 +232,16 @@ update-staging.yml   (job environment: staging)
   │    3. netlify deploy --no-build --dir dist --alias stage --json
   │                            NETLIFY_AUTH_TOKEN and NETLIFY_SITE_ID in this step's env only
   │       → job output deploy_url
-  │    fails → status error "staging deploy failed"
-  └─ e2e: uses e2e.yml (environment: staging, base_url: <deploy_url>), needs deploy
-              │
-              ├─ staging-suite: matrix chromium | webkit, same projects as PRs, E2E_BASE_URL=<base_url>
-              ├─ google-real:   E2E_GOOGLE_REAL=1 --project google-real, E2E_BASE_URL=<base_url>
-              └─ report (needs both, always): status success | failure on <github.sha>, link to run
+  ├─ e2e: uses e2e.yml (environment: staging, base_url: <deploy_url>), needs deploy
+  │          └─ staging-suite: matrix chromium | webkit, same projects as PRs, E2E_BASE_URL=<base_url>
+  └─ report (needs deploy + e2e, always)
+         deploy failed     → error   "staging deploy failed"
+         anything cancelled → error   "superseded by a newer commit"
+         tests failed       → failure
+         all passed         → success        (all on <github.sha>, target_url = this run)
+
+update-release.yml   (on tag v*)
+  └─ gate: e2e/staging on <tag commit>^ must be success → then git push -f origin release
 ```
 
 - **Deploy from GitHub, not from a branch push.** Today `update-staging.yml` force-pushes `main` to the `staging` branch, and Netlify builds that branch on its own schedule; GitHub never learns when it finishes (Netlify posts commit statuses only for pull-request deploys).
@@ -243,13 +249,16 @@ update-staging.yml   (job environment: staging)
 - **Build values live in GitHub.** A GitHub Environment named `staging` holds the variables `VITE_ENV` (`staging`), `VITE_GOOGLE_CLOUD_DRIVE_OAUTH2_CLIENT_ID` and `VITE_POSTHOG_KEY`, and the secret `VITE_GOOGLE_CLOUD_DRIVE_OAUTH2_CLIENT_SECRET`. All four end up in the public bundle; the secret is stored as a secret only to keep it out of logs. The whole staging build and deploy is then readable in GitHub, and leaving Netlify means replacing one step.
 - **Test the deploy's own URL.** The deploy step reads `deploy_url` from the `--json` output and passes it to `e2e.yml` as input `base_url`, which becomes `E2E_BASE_URL` (already read by `tests/support/env.ts:14`). The tests never depend on the shared `stage--` alias, so a later deploy can't re-point the site in the middle of a run. [INFERENCE: field name `deploy_url`; PR 4's first run prints the JSON keys to confirm it.]
 - **Why a new alias.** The CLI docs say not to reuse a deployed branch's name as an alias, so the address for people and the phone moves from `staging--…` to `stage--gamma-expense-tracker.netlify.app`.
-- **Trigger.** `update-staging.yml` replaces its `feat`/`fix` condition with `github.event_name == 'workflow_dispatch' || !startsWith(github.event.head_commit.message, 'chore(main): release')`. It gains `concurrency: { group: update-staging-${{ github.ref }}, cancel-in-progress: true }`, so a manual branch run never cancels a `main` run. A cancelled `main` run leaves its commit at `pending`; only the newest commit matters for a release. Its permissions drop from `contents: write` to `contents: read`, because it no longer pushes.
+- **Trigger.** `update-staging.yml` replaces its `feat`/`fix` condition with `github.event_name == 'workflow_dispatch' || !startsWith(github.event.head_commit.message, 'chore(main): release')`. It gains `concurrency: { group: update-staging-${{ github.ref }}, cancel-in-progress: true }`, so a manual branch run never cancels a `main` run. Its permissions drop from `contents: write` to `contents: read`, because it no longer pushes.
+- **The `e2e/staging` status is posted only by `update-staging.yml`.** The `deploy` job posts `pending`; a `report` job in `update-staging.yml` (`needs: [deploy, e2e]`, `if: always() && github.event_name == 'push'`) posts the final state from `needs.deploy.result` and `needs.e2e.result` with `gh api repos/${{ github.repository }}/statuses/${{ github.sha }}`. Both jobs have `permissions: { contents: read, statuses: write }` and `GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}`. Because no job inside `e2e.yml` posts a status, `e2e.yml` never asks for `statuses: write`, and `pr-checks.yml`'s call to it needs no new permission. Manual dispatches (`github.event_name == 'workflow_dispatch'`) post nothing, so a branch run can't mark a `main` commit.
+- **A cancelled run is marked, not left `pending`.** When a newer push cancels a run, `report` still runs (`always()`) and posts `error` "superseded by a newer commit", so no commit stays `pending` and a superseded commit can't pass the release gate.
+- **Release gate.** In `update-release.yml`, before `git push -f origin release`, a step reads `gh api repos/${{ github.repository }}/commits/$(git rev-parse "tags/$TAG^")/status --jq '[.statuses[] | select(.context == "e2e/staging")][0].state'`. Anything but `success` fails the job with "staging tests did not pass for <sha>; production not updated". The workflow adds `statuses: read` to its permissions and `GH_TOKEN`. The release commit's parent is the last `main` commit, which staging deployed and tested. If the release PR was merged before that run finished, the gate fails; `gh run rerun <run-id>` after staging turns green promotes the release.
 - **Why a reusable workflow.** The deploy and the tests are one sequence, so `update-staging.yml` calls `e2e.yml` as a job (`uses: ./.github/workflows/e2e.yml`, `needs: deploy`). Manual staging runs still dispatch `e2e.yml` directly and test the `stage--` alias.
-- **Production is unchanged.** `update-release.yml` still points the `release` branch at the release tag, and Netlify deploys that. Moving production to the same build-then-deploy steps is future work.
-- **Permissions and secrets.** The calling job grants `contents: read` and `statuses: write`. Google secrets are passed by name, not with `secrets: inherit` (§5). `NETLIFY_AUTH_TOKEN` and `NETLIFY_SITE_ID` were added as repository secrets on 2026-11-30.
-- **`e2e.yml` inputs.** It gains an optional `base_url` input. The `local` job becomes the engine matrix (section 3). Today's `deployed` job becomes `production` (still `--grep @smoke`, still manual). The staging jobs run when `environment == 'staging'`; `staging-suite` uses the same engine matrix. A commit status is posted only when `update-staging.yml` is the caller.
+- **Production deploy unchanged.** `update-release.yml` still points the `release` branch at the release tag, and Netlify deploys that, now behind the gate. Moving production to the same build-then-deploy steps is future work.
+- **Secrets.** `NETLIFY_AUTH_TOKEN` and `NETLIFY_SITE_ID` were added as repository secrets on 2026-11-30. No Google secret is used in CI (§5).
+- **`e2e.yml` inputs.** It gains an optional `base_url` input. The `local` job becomes the engine matrix (section 3). Today's `deployed` job becomes `production` (still `--grep @smoke`, still manual). The `staging-suite` job runs when `environment == 'staging'`, with the same engine matrix as `local`.
 - **Staging URL in tests.** `tests/support/env.ts` changes `staging` to `https://stage--gamma-expense-tracker.netlify.app`; `STAGING_ORIGIN` in `tests/support/device.ts` uses the same literal.
-- **Tests that can't run against staging** keep their `test.skip(isDeployed, …)` or `test.skip(!isDeployed, …)`.
+- **Full suite on staging.** Tests that can't run against a deployed site keep their `test.skip(isDeployed, …)` or `test.skip(!isDeployed, …)`. Any test that fails only on staging is found and fixed in PR 4 itself, by dispatching `update-staging.yml` on the PR 4 branch before it merges.
 
 ### 5. Real Google
 
@@ -265,29 +274,30 @@ update-staging.yml   (job environment: staging)
  POST oauth2/token (refresh_token=rt-fake) ▶ route: same getAccessToken()
  GET userinfo, Drive files, upload ──────────────────────────────────────────────▶ real (not routed)
  Unlink → POST oauth2/revoke ───────────▶ route: assert token=rt-fake; 200
-                                          Drive helper (Node): delete folder,
-                                          download newest backup ─────────────────▶ real Drive API
+                                          Drive helper (Node): download newest
+                                          backup ─────────────────────────────────▶ real Drive API
 ```
 
+- **Runs only on the developer's machine** (`bun run test:e2e:google`). No CI job, no CI secrets.
 - **`tests/support/real-google.ts`** holds all of it:
+  - Reads three keys from `.env` with Node 24's `util.parseEnv(readFileSync(".env", "utf8"))`: `E2E_GOOGLE_REFRESH_TOKEN`, and the `VITE_GOOGLE_CLOUD_DRIVE_OAUTH2_CLIENT_ID` and `_SECRET` the local build already uses. `process.env` is left untouched, so other `.env` values (such as `NETLIFY_AUTH_TOKEN`) never reach test processes. Because Node uses the same client as the local build, the refresh token minted on `localhost` always matches it.
   - `getAccessToken()`: exchanges the stored refresh token at `https://oauth2.googleapis.com/token`, caches the result until 60 seconds before expiry, and on `invalid_grant` throws "stored refresh token revoked or expired: create a new one". It never logs a token.
   - `installRealGoogle(page)`: the three routes above. The `/token` route answers both grants with the same shape. It asserts the app's code-exchange request carries `code_verifier` and `redirect_uri = <origin>/oauth/callback`, so the app's half of the protocol is still checked.
-  - `deleteBackupFolders()` and `downloadNewestBackup()`: Node `fetch` calls to the Drive API with the access token. The scope is `drive.file`, and Node uses the same OAuth client as the app, so it sees exactly the files the app created.
+  - `downloadNewestBackup()`: Node `fetch` calls to the Drive API with the access token. The scope is `drive.file`, and Node uses the same OAuth client as the app, so it sees exactly the files the app created.
 - **The journey** lives in `tests/e2e/drive-backup-real.spec.ts` (selected by the `google-real` project by file name), annotated with `1.5.0-drive-backup`:
-  1. `deleteBackupFolders()`;
-  2. connect through the Settings → Data screen;
-  3. set the passphrase;
-  4. add a marker expense with a unique description (`Drive e2e <run id>`);
-  5. back up to Google Drive;
-  6. `downloadNewestBackup()`;
-  7. open a second browser context with the same harness, import the file, type the passphrase, merge;
-  8. find the marker on `/transactions`;
-  9. unlink in the first context.
+  1. connect through the Settings → Data screen;
+  2. set the passphrase;
+  3. add a marker expense with a unique description (`Drive e2e <run id>`);
+  4. back up to Google Drive;
+  5. `downloadNewestBackup()`;
+  6. open a second browser context at Pixel 5 size with the same harness, import the file, type the passphrase, merge;
+  7. find the marker on `/transactions`;
+  8. unlink in the first context.
+- **No cleanup step.** Nothing in the test deletes Drive files. The run-unique marker makes a stale file fail loudly, and same-day backups overwrite each other, so the test account grows by about one file a day. With no delete helper, a wrong token in `.env` can't delete anyone's real backups.
 - **Why the fresh context matters.** The first context has the passphrase stored, so import there decrypts automatically. The fresh context proves the file restores with only the passphrase, which is what a user on a new phone has.
-- **Report hygiene.** In CI the project sets `trace: "off"` and `video: "off"`. Locally it keeps `retain-on-failure`. A local trace can contain the short-lived access token in Drive request headers. It stays on the developer's machine and expires within an hour.
+- **Traces.** The project keeps `retain-on-failure`. A trace can contain the short-lived access token in Drive request headers; it stays on the developer's machine and expires within an hour.
 - **No redirect registration needed.** Google never sees the app's redirect URI, because the auth page and code exchange are both intercepted. Node's refresh call doesn't use a redirect URI.
-- **Secrets.** Locally they're read from `.env` (§ Detailed Implementation, item 27). In CI they're three repository secrets. The client ID and secret must belong to the OAuth client used by the build under test. For staging, that means the values in the GitHub `staging` environment (§4).
-- **Data hygiene.** The `google-real` job in `e2e.yml` uses `concurrency: { group: google-test-account, cancel-in-progress: false }`, so CI runs queue instead of overlapping. A local run at the same time as CI can still collide; that is accepted.
+- **OAuth client check on every staging deploy.** The existing `@smoke` test "auth URL construction" in `tests/e2e/drive-oauth.spec.ts` gains an assertion that the `client_id` parameter is not empty. It runs in the staging suite, so a staging build without a client ID fails `e2e/staging` without any Google secret in CI.
 
 ### 6. Deletions
 
@@ -298,16 +308,17 @@ The 15 filter journeys in `tests/e2e/transaction-filters.spec.ts` stay (Goal 4).
 
 ### 7. Phone (`device` project)
 
-**Decided: the phone runs the installed-app journey only (author decision).** The rest of the suite covers the phone layout in CI (section 3). The phone proves what emulation can't: real touch, the real Brave installed window on Android, and the real service worker.
+**Decided: the phone runs the installed-app journey only.** The rest of the suite covers the phone layout in CI (section 3). The phone proves what emulation can't: real touch, the real Brave installed window on Android, and the real service worker.
 
-- **Attach.** `tests/support/device.ts` calls `chromium.connectOverCDP(process.env.E2E_DEVICE_CDP_URL ?? "http://127.0.0.1:9222")`.
-- **Pick the page.** The one whose origin equals the constant `STAGING_ORIGIN = "https://stage--gamma-expense-tracker.netlify.app"`, written in `tests/support/device.ts` and read from nowhere else. No match → fail before the test with "Open the ExTrack PWA installed from <origin> on the phone, then rerun."
-- **Guard.** `page.route("**/*")` aborts any main-frame navigation whose origin isn't `STAGING_ORIGIN`. A helper can only act on the page it is given, and that page can't leave staging. Subresource requests (fonts, the analytics proxy) pass through.
+- **Attach.** A worker-scoped `devicePage` fixture in `tests/support/device.ts` calls `chromium.connectOverCDP(process.env.E2E_DEVICE_CDP_URL ?? "http://127.0.0.1:9222")`.
+- **Pick the page.** Among `browser.contexts().flatMap(c => c.pages())`, the one where `new URL(page.url()).origin === STAGING_ORIGIN`, with `STAGING_ORIGIN = "https://stage--gamma-expense-tracker.netlify.app"` written in `tests/support/device.ts` and read from nowhere else. No match → throw `new Error("Open the ExTrack PWA installed from https://stage--gamma-expense-tracker.netlify.app on the phone, then rerun.")` before the test. No other page is ever touched.
+- **Harness only writes on staging.** `installHarness` gains an optional `allowedOrigin` argument. When it is set, the init script returns before writing `localStorage` unless `location.origin === allowedOrigin`. The device fixture calls `installHarness(page, STAGING_ORIGIN)`. Playwright's routes don't see requests a service worker answers, so a route-based navigation guard would not stop a navigation to the production PWA's cached pages; the origin check inside the init script does, because it runs in the page itself.
 - **Before the test.** Call CDP `Storage.clearDataForOrigin({ origin: STAGING_ORIGIN, storageTypes: "indexeddb,local_storage" })`, then navigate to `/`. The service worker and its cache stay, so the app is still "installed".
-- **Harness.** Page-level routes and init scripts only (`installHarness(page)`). Never `context.route`, `context.addInitScript` or `context.setOffline`: the context is the owner's real Brave profile.
-- **Journey.** `tests/e2e/pwa-device.spec.ts`, selected by the `device` project by file name, calls `runInstalledPwaJourney` from `tests/support/installed-pwa.ts`, the same journey the Brave and WebKit specs run. `InstalledPwaHandle` replaces its `isWebkit` flag with two flags:
+- **Harness level.** Page-level routes and init scripts only, installed once per worker. Never `context.route`, `context.addInitScript` or `context.setOffline`: the context is the owner's real Brave profile.
+- **Journey.** `tests/e2e/pwa-device.spec.ts`, selected by the `device` project by file name, calls `runInstalledPwaJourney` from `tests/support/installed-pwa.ts`, the same journey the Brave and WebKit specs run. `E2E_ENV=staging` makes `BASE_URL` the staging URL, which the journey compares against. `InstalledPwaHandle` replaces its `isWebkit` flag with two flags:
   - `isStandaloneExpected`: true for Brave and the phone, false for WebKit;
   - `isOfflineReloadSupported`: true for Brave only, because the offline step calls `context.setOffline`, which is banned on the phone and broken in WebKit.
+- **Port forward.** The script opens `adb forward tcp:9222 localabstract:chrome_devtools_remote` and removes it when the run ends (`trap 'adb forward --remove tcp:9222' EXIT`), so no local process can reach the phone's browser afterwards.
 - **Evidence.** After the test, the fixture attaches `page.screenshot()` to the report. Playwright's automatic screenshot, video and trace don't apply to a page it didn't create.
 - **Teardown.** It never closes the browser, context or page, so the PWA keeps running.
 - **Known gap.** A phone-only bug outside this one journey goes unnoticed until it reaches a user.
@@ -410,33 +421,45 @@ Every alternative below was decided by the author, during the brainstorm (see [`
 
 - **Pros**: No change to `update-staging.yml`; fewer Netlify builds.
 - **Cons**: `refactor` and `chore(deps)` merges never reach staging, so a green staging run can belong to an older commit than the one about to ship.
-- **Reason for Rejection**: Staging must hold every commit that can ship, so every `main` push except the release commit is deployed. (Whether the full suite or only `@smoke` runs there is pending decision D-B.)
+- **Reason for Rejection**: Staging must hold every commit that can ship, so every `main` push except the release commit is deployed and the full suite runs there.
 
-#### Alternative 16: A required status check on the release PR
+#### Alternative 16: Only `@smoke` on staging
+
+- **Pros**: Reuses the existing `deployed` job; no fix-up of tests that assume a local server.
+- **Cons**: The same code already passed the full suite on its PR; the deploy adds headers, redirects, build values and the CDN, which `@smoke` covers.
+- **Reason for Rejection**: The full suite also catches a deploy-only break outside the `@smoke` set, for one extra parallel run per merge; tests that fail only on staging are fixed in PR 4 before it merges.
+
+#### Alternative 17: Rely on the `update-staging` run's own job checks instead of an `e2e/staging` status
+
+- **Pros**: No `report` job, no `statuses: write`; the gate reads the run's conclusion with `gh run list --workflow update-staging.yml --commit <sha> --event push`.
+- **Cons**: No single line on the commit; deploy failure and test failure are told apart only by job name.
+- **Reason for Rejection**: One named status gives one line to check by hand and one value for the release gate; posting it from `update-staging.yml` keeps `statuses: write` out of `e2e.yml`, so `pr-checks.yml` is unaffected.
+
+#### Alternative 18: A required status check on the release PR
 
 - **Pros**: The release can't merge unless staging passed.
 - **Cons**: A required check must report on the PR's head commit, which is the release commit, never deployed to staging. The gate must read `e2e/staging` from the head commit's parent. When release-please updates the PR, the staging run for that parent has only just started, so the gate either waits in a polling job (every 30 seconds, up to 20 minutes) or relies on the staging run posting a second status onto the release PR. In both cases the repository ruleset must require `release-gate` on every PR to `main`, so ordinary PRs need a job that passes at once.
-- **Reason for Rejection**: It needs a polling job of up to 20 minutes or a cross-workflow status, plus a ruleset and a dummy job on every PR. Before merging a release PR, the developer checks that `e2e/staging` is green on its base commit (Risks & Mitigations).
+- **Reason for Rejection**: It needs a polling job of up to 20 minutes or a cross-workflow status, plus a ruleset and a dummy job on every PR. Gating at promotion time in `update-release.yml` (Goal 6) needs one step and no ruleset.
 
-#### Alternative 17: Wait for Netlify's own deploy of the `staging` branch
+#### Alternative 19: Wait for Netlify's own deploy of the `staging` branch
 
 - **Pros**: Netlify keeps deploying staging as today; no Netlify secrets in GitHub.
 - **Cons**: GitHub never learns when that deploy is live. Netlify posts commit statuses and checks only for pull-request deploys ([Netlify forum, December 2024](https://answers.netlify.com/t/netlify-github-checks-are-not-published-for-direct-commits/131255)), and its outgoing webhook can't send the auth header GitHub's API needs. The only way left is to bake the commit into the build (`/version.json`) and poll the live site every 15 seconds for up to 10 minutes.
 - **Reason for Rejection**: Polling for up to 10 minutes is more machinery than deploying from GitHub, which also keeps the whole staging process readable in one place.
 
-#### Alternative 18: CLI deploy with `--alias staging`, keeping the old URL
+#### Alternative 20: CLI deploy with `--alias staging`, keeping the old URL
 
 - **Pros**: No change to `tests/support/env.ts`, the phone's origin check or the installed staging PWA.
 - **Cons**: The Netlify CLI docs warn against using a deployed branch's name as an alias; what Netlify serves at that address while the old branch deploy exists is undocumented.
 - **Reason for Rejection**: A new alias, `stage`, avoids undocumented behavior for the cost of reinstalling the staging PWA once.
 
-#### Alternative 19: `netlify deploy --build` with variables kept in Netlify
+#### Alternative 21: `netlify deploy --build` with variables kept in Netlify
 
 - **Pros**: No variables to copy into GitHub; one command.
 - **Cons**: Every build-time dependency runs in the same process tree as a token that can also deploy production.
 - **Reason for Rejection**: Building in a step with no token removes that exposure, and the four build values already end up in the public bundle.
 
-#### Alternative 20: `netlify deploy --remote` (build on Netlify)
+#### Alternative 22: `netlify deploy --remote` (build on Netlify)
 
 - **Pros**: No dependency code runs next to the token on the runner; variables stay in Netlify.
 - **Cons**: Whether `--remote` honors `--alias` and `--context branch:staging` is undocumented in the saved CLI reference.
@@ -444,88 +467,107 @@ Every alternative below was decided by the author, during the brainstorm (see [`
 
 ### Real Google (§5)
 
-#### Alternative 21: Sign in to Google with the test account's password in the automated browser
+#### Alternative 23: Sign in to Google with the test account's password in the automated browser
 
 - **Pros**: Tests Google's sign-in and consent screens too.
 - **Cons**: Google's bot detection blocks or challenges automated sign-in [INFERENCE]; the password would live in test code or secrets used by a browser.
 - **Reason for Rejection**: An unreliable sign-in plus a stored password, to test screens the app doesn't own.
 
-#### Alternative 22: A saved, signed-in browser profile
+#### Alternative 24: A saved, signed-in browser profile
 
 - **Pros**: No password in tests; real consent screen.
 - **Cons**: Google may still block the automated browser. `prompt: "consent"` (`src/lib/driveAuth.ts:67`) mints a new refresh token on every connect, which can silently invalidate older ones. It tests Google's screens rather than the app.
 - **Reason for Rejection**: Each run would mint a token that can silently invalidate the stored one, and the part it adds (Google's screens) is checked by hand before releases.
 
-#### Alternative 23: Give the browser the real refresh token and let refresh calls reach Google
+#### Alternative 25: Give the browser the real refresh token and let refresh calls reach Google
 
 - **Pros**: The app's real refresh request goes to Google.
 - **Cons**: The real token sits in browser storage, in traces and in CI artifacts on a public repository. Only one route stands between Unlink and a real revoke.
 - **Reason for Rejection**: The real token would leave Node; the browser only ever sees `rt-fake`, so a missed route can revoke nothing.
 
-#### Alternative 24: Check the uploaded Drive file for a plain-text marker
+#### Alternative 26: Check the uploaded Drive file for a plain-text marker
 
 - **Pros**: No second browser context.
 - **Cons**: Backups are encrypted before upload (`createEncryptedBackupFile`, `src/hooks/useBackupAction.ts:29`).
 - **Reason for Rejection**: The marker is not visible in an encrypted file; the file is downloaded and imported with the passphrase in a fresh context instead.
 
-#### Alternative 25: A mocking package such as MSW
+#### Alternative 27: A mocking package such as MSW
 
 - **Pros**: Mocks shared with unit tests.
 - **Cons**: A new dependency; MSW's browser mode uses a service worker, which clashes with the app's own.
 - **Reason for Rejection**: Playwright's `page.route` already does this (`tests/support/mock-drive.ts`) without a dependency or a second service worker.
 
-#### Alternative 26: Drive Brave on the desktop for the Google tests
+#### Alternative 28: Drive Brave on the desktop for the Google tests
 
 - **Pros**: Same browser as the developer's phone.
 - **Cons**: One more browser to install and keep working for a test about Google's API, not Brave.
 - **Reason for Rejection**: The test checks Google's API, which doesn't depend on the browser; Playwright's bundled Chromium needs no install.
 
+#### Alternative 29: Run the real-Google journey in CI after each staging deploy
+
+- **Pros**: Catches a Drive API change without anyone remembering to run it.
+- **Cons**: An expired token, a rate limit or a Google outage marks a correct commit red; three CI secrets that must match the staging build; the access token must be masked in public logs.
+- **Reason for Rejection**: A Google-side failure would block a correct release. The staging suite's `client_id` check catches the build-side breakage without secrets; the journey runs locally before releases.
+
+#### Alternative 30: Delete the Drive backup folder before each real-Google run
+
+- **Pros**: The test account stays empty.
+- **Cons**: A destructive helper; a wrong refresh token in `.env` could delete someone's real backups.
+- **Reason for Rejection**: The run-unique marker already makes a stale file fail loudly; the account grows by about one file a day, which costs nothing.
+
 ### Phone (§7)
 
-#### Alternative 27: Run phone tests in CI on a self-hosted runner
+#### Alternative 31: Run phone tests in CI on a self-hosted runner
 
 - **Pros**: Phone checks on every merge.
 - **Cons**: The Mac must stay on with the phone plugged in and run jobs from GitHub.
 - **Reason for Rejection**: Keeping a Mac on with the phone plugged in, as a GitHub runner, for one journey.
 
-#### Alternative 28: Separate device `test` export with shared journey functions
+#### Alternative 32: Separate device `test` export with shared journey functions
 
 - **Pros**: Any extracted journey can run on the phone; shared fixtures stay untouched.
 - **Cons**: Each journey must be pulled out of its spec into a function; the phone copy can drift.
 - **Reason for Rejection**: CI covers the phone layout on both engines, so the phone only needs the installed-app journey.
 
-#### Alternative 29: One shared `test` switched to the phone by a project option
+#### Alternative 33: One shared `test` switched to the phone by a project option
 
 - **Pros**: Tag any test to run it on the phone; one copy of each journey.
 - **Cons**: Overrides Playwright's built-in `browser`, `context` and `page` fixtures in the file every spec imports. Mistakes show only when the phone is plugged in.
-- **Reason for Rejection**: Same as Alternative 28, plus the risk to the fixture file every spec imports.
+- **Reason for Rejection**: Same as Alternative 32, plus the risk to the fixture file every spec imports.
 
-#### Alternative 30: Check the origin before every destructive helper
+#### Alternative 34: Replace the phone project with a manual pre-release step
 
-- **Pros**: The check sits next to each risky action.
-- **Cons**: Every new helper must remember to call it; one forgotten call reaches production data.
-- **Reason for Rejection**: A navigation guard covers every helper at once, so no helper has to remember a check. (How the phone is guarded is part of pending decision D-C.)
+- **Pros**: No code that touches a browser profile holding production data; PR 6 disappears.
+- **Cons**: The one check of the real installed Brave app on Android depends on someone remembering to do it.
+- **Reason for Rejection**: The phone is the developer's primary device; the hardened harness (exact-origin page pick, origin-checked init script, port forward removed on exit) keeps it off production.
+
+#### Alternative 35: Guard the phone with a route that aborts off-origin navigations, or check the origin before every destructive helper
+
+- **Pros**: The check sits next to each risky action, or covers every helper at once.
+- **Cons**: Playwright's routes don't see requests a service worker answers, so a route can miss a navigation to the production PWA's cached pages. Per-helper checks rely on every new helper remembering to call one.
+- **Reason for Rejection**: The harness's only write happens in its init script, which now checks the page's own origin; the fixture touches only the page with the exact staging origin.
 
 ---
 
 ## Non-Functional Requirements
 
-- **Secrets.** The Google refresh token, client ID and client secret live in `.env` (gitignored) and in repository secrets `E2E_GOOGLE_REFRESH_TOKEN`, `E2E_GOOGLE_CLIENT_ID`, `E2E_GOOGLE_CLIENT_SECRET` (pending decision D-D). Only Node-side test code reads them and it never logs them. The browser sees only `rt-fake` and a short-lived access token; the `google-real` project records no trace or video in CI. `NETLIFY_AUTH_TOKEN` and `NETLIFY_SITE_ID` are repository secrets (added 2026-11-30), present only in the env of the deploy step, never during the build.
-- **Production data.** Nothing in this design reaches production except the existing manual `@smoke` run. On the phone, the harness acts only on the page whose origin is exactly `https://stage--gamma-expense-tracker.netlify.app`, and clears storage only for that origin (§7; pending decision D-C).
+- **Secrets.** CI uses only `NETLIFY_AUTH_TOKEN` and `NETLIFY_SITE_ID` (repository secrets, added 2026-11-30), present only in the env of the deploy step, never during the build; plus the four staging build values in the GitHub `staging` environment. The Google refresh token lives only in the developer's `.env` (gitignored); only Node-side test code reads it, it never logs it, and the browser sees only `rt-fake` and a short-lived access token.
+- **Production data.** Nothing in this design reaches production except the existing manual `@smoke` run and the release gate, which only reads a commit status. On the phone, the harness acts only on the page whose origin is exactly `https://stage--gamma-expense-tracker.netlify.app`, writes `localStorage` only on that origin, and clears storage only for that origin (§7).
 - **PR time.** Measured locally only: 53 s per engine for the 128 tests outside the installed-app specs, with 15 failures, on 2026-11-28. Not measured in CI, and `chromium-desktop` and the installed-app projects were not included (Open Questions).
 - **Rollback.** Every step is its own PR. Reverting the staging PR restores the branch-push deploy as long as the `staging` branch and its Netlify branch deploy still exist; they are removed only after PR 4's first green run on `main`.
 
 ## Risks & Mitigations
 
-| Risk                                                                                                                                      | Mitigation                                                                                                  |
-| :---------------------------------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------- |
-| The Netlify token can deploy production.                                                                                                  | It sits only in the deploy step's env; the build step has no Netlify credential (§4).                       |
-| A release ships code that failed on staging.                                                                                              | Manual: before merging a release PR, check `e2e/staging` on its base commit (Alternative 16). Accepted gap. |
-| The release commit changes What's New behavior in production (`__APP_VERSION__`, `src/lib/whatsNew.ts:36-37`), which no staging run sees. | Run the manual production check after each release: `gh workflow run e2e.yml -f environment=production`.    |
-| The `webkit` job is slower in CI than on the Mac and decides how long a PR waits.                                                         | Measured on the first PR 3 run; `--shard` that job if it passes about 3 minutes of test time.               |
-| A local real-Google run and a CI run use the test account at the same time.                                                               | Accepted; CI runs queue in one concurrency group (§5). Pending decision D-D.                                |
-| The phone harness touches the production PWA.                                                                                             | Exact-origin page pick and origin-scoped storage clearing (§7). Pending decision D-C.                       |
-| The release-note check counts commented-out or on-demand annotations.                                                                     | Accepted blind spots, listed in §2.                                                                         |
+| Risk                                                                                                                                      | Mitigation                                                                                                                                                 |
+| :---------------------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The Netlify token can deploy production.                                                                                                  | It sits only in the deploy step's env; the build step has no Netlify credential (§4).                                                                      |
+| A release ships code that failed on staging.                                                                                              | `update-release.yml` refuses to move `release` unless `e2e/staging` is `success` on the release commit's parent (§4).                                      |
+| The release PR is merged while its staging run is still going.                                                                            | The gate fails; after staging turns green, `gh run rerun <run-id>` promotes the release. The tag and GitHub release exist meanwhile. Accepted.             |
+| The release commit changes What's New behavior in production (`__APP_VERSION__`, `src/lib/whatsNew.ts:36-37`), which no staging run sees. | Run the manual production check after each release: `gh workflow run e2e.yml -f environment=production`.                                                   |
+| The `webkit` job is slower in CI than on the Mac and decides how long a PR waits.                                                         | Measured on the first PR 3 run; `--shard` that job if it passes about 3 minutes of test time.                                                              |
+| A Drive API change breaks backups, and no CI job runs real Google.                                                                        | Run `bun run test:e2e:google` before each release. Accepted.                                                                                               |
+| The phone harness touches the production PWA.                                                                                             | Exact-origin page pick, an init script that writes only on the staging origin, origin-scoped storage clearing, and the `adb` forward removed on exit (§7). |
+| The release-note check counts commented-out or on-demand annotations.                                                                     | Accepted blind spots, listed in §2.                                                                                                                        |
 
 ## Additional Resources
 
@@ -736,9 +778,7 @@ Each failure measured on 2026-11-28 is fixed in this PR. Causes were found by re
 - **Type / Scope**: Documentation.
 - **Proposed Changes**: The project table from Technical Plan §3, and when `@desktop` and `@webkit-skip` are allowed.
 
-### PR 4: staging deploy from GitHub
-
-Pending decisions D-A (how the result is recorded) and D-B (full suite or `@smoke`) change items 22, 23 and 25; this text follows the current Technical Plan.
+### PR 4: staging deploy from GitHub, status and release gate
 
 **Manual step before PR 4 merges:** create the GitHub Environment `staging` (Settings → Environments) with variables `VITE_ENV=staging`, `VITE_GOOGLE_CLOUD_DRIVE_OAUTH2_CLIENT_ID`, `VITE_POSTHOG_KEY`, and the secret `VITE_GOOGLE_CLOUD_DRIVE_OAUTH2_CLIENT_SECRET`, copying the values Netlify holds for the `staging` branch.
 
@@ -749,103 +789,116 @@ Pending decisions D-A (how the result is recorded) and D-B (full suite or `@smok
   - Trigger condition `github.event_name == 'workflow_dispatch' || !startsWith(github.event.head_commit.message, 'chore(main): release')`; `concurrency: { group: update-staging-${{ github.ref }}, cancel-in-progress: true }`; workflow `permissions: { contents: read }`; delete the "workaround" header comment.
   - Job `deploy` (`environment: staging`, `permissions: { contents: read, statuses: write }`, output `deploy_url`):
     1. checkout; `voidzero-dev/setup-vp` as in `pr-checks.yml`;
-    2. post status `e2e/staging` = `pending`;
+    2. if `github.event_name == 'push'`: post `e2e/staging` = `pending`, description "deploying", with `gh api repos/${{ github.repository }}/statuses/${{ github.sha }} -f state=pending -f context=e2e/staging -f description=deploying -f target_url=${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}` and `env: { GH_TOKEN: ${{ secrets.GITHUB_TOKEN }} }`;
     3. `bun run build`, with `env` set from `vars.VITE_ENV`, `vars.VITE_GOOGLE_CLOUD_DRIVE_OAUTH2_CLIENT_ID`, `vars.VITE_POSTHOG_KEY` and `secrets.VITE_GOOGLE_CLOUD_DRIVE_OAUTH2_CLIENT_SECRET`, and no Netlify variable;
-    4. `npx -y netlify-cli@27.20.1 deploy --no-build --dir dist --alias stage --json --message "$GITHUB_SHA" > deploy.json`, with `env: { NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}, NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }} }` on this step only; print `jq 'keys' deploy.json` on the first run; write `jq -r .deploy_url deploy.json` to `$GITHUB_OUTPUT` as `deploy_url`;
-    5. on failure, post `e2e/staging` = `error`, "staging deploy failed".
-  - Job `e2e`: `needs: deploy`, `uses: ./.github/workflows/e2e.yml`, `with: { environment: staging, base_url: ${{ needs.deploy.outputs.deploy_url }} }`, `permissions: { contents: read, statuses: write }`. Google secrets are added in PR 5.
+    4. `npx -y netlify-cli@27.20.1 deploy --no-build --dir dist --alias stage --json --message "$GITHUB_SHA" > deploy.json`, with `env: { NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}, NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }} }` on this step only; then `jq 'keys' deploy.json` (prints the field names for the first run) and `echo "deploy_url=$(jq -r .deploy_url deploy.json)" >> "$GITHUB_OUTPUT"`.
+  - Job `e2e`: `needs: deploy`, `uses: ./.github/workflows/e2e.yml`, `with: { environment: staging, base_url: ${{ needs.deploy.outputs.deploy_url }} }`.
+  - Job `report`: `needs: [deploy, e2e]`, `if: always() && github.event_name == 'push'`, `runs-on: ubuntu-slim`, `permissions: { statuses: write }`, `env: { GH_TOKEN: ${{ secrets.GITHUB_TOKEN }} }`. One step computes `state` and `description`, then posts them with the same `gh api` call as step 2:
+    - `needs.deploy.result == 'cancelled' || needs.e2e.result == 'cancelled'` → `error`, "superseded by a newer commit";
+    - `needs.deploy.result != 'success'` → `error`, "staging deploy failed";
+    - `needs.e2e.result != 'success'` → `failure`, "staging tests failed";
+    - otherwise → `success`, "staging tests passed".
 
 #### 23. `.github/workflows/e2e.yml` (Modify)
 
 - **Type / Scope**: CI workflow.
-- **Proposed Changes**: Input `base_url` (string, optional) for both `workflow_dispatch` and `workflow_call`. Split today's `deployed` job: `production` (`if: inputs.environment == 'production'`, unchanged `--grep @smoke`); `staging-suite` (`if: inputs.environment == 'staging'`, same engine matrix as `local`, `E2E_ENV=staging`, `E2E_BASE_URL: ${{ inputs.base_url }}`); `report` (`needs: [staging-suite]`, `if: always() && github.event_name == 'push'`, posts `e2e/staging` = `success` if every needed job succeeded, else `failure`, on `github.sha`, with `target_url` set to the run URL, using `gh api repos/${{ github.repository }}/statuses/${{ github.sha }}`).
+- **Proposed Changes**: Input `base_url` (string, optional) for both `workflow_dispatch` and `workflow_call`. Split today's `deployed` job into `production` (`if: inputs.environment == 'production'`, unchanged `--grep @smoke`) and `staging-suite` (`if: inputs.environment == 'staging'`, same engine matrix and `e2e-setup` inputs as `local`, `E2E_ENV=staging`, `E2E_BASE_URL: ${{ inputs.base_url }}`, runs the same projects as `local`, uploads `playwright-report-staging-${{ matrix.engine }}`). No job in `e2e.yml` posts a status or asks for `statuses: write`.
 
-#### 24. `tests/support/env.ts` (Modify)
+#### 24. `.github/workflows/update-release.yml` (Modify)
+
+- **Type / Scope**: CI workflow (release gate).
+- **Proposed Changes**: Add `statuses: read` to `permissions`. In `deploy_releases`, before "Point release branch at tag", add a step with `env: { GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}, TAG: ${{ github.ref_name }} }` that runs `PARENT=$(git rev-parse "tags/$TAG^")`, then `STATE=$(gh api "repos/${{ github.repository }}/commits/$PARENT/status" --jq '[.statuses[] | select(.context == "e2e/staging")][0].state // "missing"')`; if `STATE` is not `success`, it prints `::error::staging tests did not pass for $PARENT (e2e/staging: $STATE); production not updated` and exits 1. Replace the header comment with one that names the gate.
+
+#### 25. `tests/support/env.ts` (Modify)
 
 - **Type / Scope**: Test support.
 - **Proposed Changes**: `staging: "https://stage--gamma-expense-tracker.netlify.app"`.
 
-#### 25. Specs that fail against staging (Modify)
+#### 26. `tests/e2e/drive-oauth.spec.ts` (Modify)
+
+- **Type / Scope**: E2E test.
+- **Proposed Changes**: In the `@smoke` test "auth URL construction", add `expect(url.searchParams.get("client_id")).toBeTruthy()`, so a staging build without an OAuth client ID fails `e2e/staging`.
+
+#### 27. Specs that fail against staging (Modify)
 
 - **Type / Scope**: E2E tests.
-- **Proposed Changes**: Each failing test gets either a fix (if it depends on the local preview server by accident) or `test.skip(isDeployed, "<reason>")` (if it needs mocks that only make sense locally), the pattern `drive-oauth.spec.ts:51` uses. Listed in the PR description.
+- **Proposed Changes**: Before PR 4 merges, run `gh workflow run update-staging.yml --ref <pr4-branch>` (manual dispatch posts no status). Each test that fails there gets either a fix (if it depends on the local preview server by accident) or `test.skip(isDeployed, "<reason>")` (if it needs mocks that only make sense locally), the pattern `drive-oauth.spec.ts:51` uses, in PR 4 itself. Listed in the PR description.
 
-#### 26. `README.md` (Modify)
+#### 28. `README.md` (Modify)
 
 - **Type / Scope**: Documentation.
-- **Proposed Changes**: Replace "Testing a branch on staging" (it describes the force-push) with `gh workflow run update-staging.yml --ref <branch>`, which now builds and deploys that branch and runs the suite. State the new staging URL, the GitHub `staging` environment and its four values, and the manual release check: `e2e/staging` green on the release PR's base commit, then the production check after the release.
+- **Proposed Changes**: Replace "Testing a branch on staging" (it describes the force-push) with `gh workflow run update-staging.yml --ref <branch>`, which builds and deploys that branch and runs the suite without posting a status. State the new staging URL, the GitHub `staging` environment and its four values, the four `e2e/staging` states, the release gate and how to rerun it (`gh run rerun <run-id>`), and the production check after each release.
 
 **Manual steps after PR 4 is green on its first `main` run, in this order:** turn off Netlify branch deploys for `staging`; `git push origin --delete staging`; reinstall the staging PWA on the phone from `https://stage--gamma-expense-tracker.netlify.app`.
 
-### PR 5: real Google
+### PR 5: real Google (local only)
 
-Pending decision D-D (real Google in CI or local only) changes items 27, 29, 31, 32 and 33.
+**Manual step before running it:** create the refresh token as described in item 33 and add `E2E_GOOGLE_REFRESH_TOKEN` to `.env`.
 
-#### 27. `tests/support/real-google.ts` (Create)
+#### 29. `tests/support/real-google.ts` (Create)
 
 - **Type / Scope**: Test support (Node).
-- **Proposed Changes**: Reads `E2E_GOOGLE_REFRESH_TOKEN`, `E2E_GOOGLE_CLIENT_ID` and `E2E_GOOGLE_CLIENT_SECRET` from `process.env` in CI; locally, from `util.parseEnv(readFileSync(".env", "utf8"))` (Node 24, no dependency), taking only those three keys and leaving `process.env` untouched, so other `.env` values such as `NETLIFY_AUTH_TOKEN` never reach test processes. A missing key throws "set <KEY> in .env or the CI secrets". Exports `getAccessToken(): Promise<string>`, `installRealGoogle(page: Page): Promise<void>`, `deleteBackupFolders(): Promise<void>`, `downloadNewestBackup(): Promise<Buffer>`, behaving as in Technical Plan §5. No logging of any token.
+- **Proposed Changes**: Reads `E2E_GOOGLE_REFRESH_TOKEN`, `VITE_GOOGLE_CLOUD_DRIVE_OAUTH2_CLIENT_ID` and `VITE_GOOGLE_CLOUD_DRIVE_OAUTH2_CLIENT_SECRET` from `util.parseEnv(readFileSync(".env", "utf8"))` (Node 24, no dependency), taking only those three keys and leaving `process.env` untouched. A missing key throws "set <KEY> in .env". Exports `getAccessToken(): Promise<string>`, `installRealGoogle(page: Page): Promise<void>` and `downloadNewestBackup(): Promise<Buffer>`, behaving as in Technical Plan §5. No logging of any token. No delete helper.
 
-#### 28. `tests/e2e/drive-backup-real.spec.ts` (Create)
+#### 30. `tests/e2e/drive-backup-real.spec.ts` (Create)
 
 - **Type / Scope**: E2E test, annotation `1.5.0-drive-backup`, selected by the `google-real` project by file name.
-- **Proposed Changes**: "user can back up to Google Drive and restore the file on a new device", the nine steps in Technical Plan §5. Uses `tests/support/fixtures.ts`'s `test`; the second context is created with `browser.newContext()` plus `installHarness`.
+- **Proposed Changes**: "user can back up to Google Drive and restore the file on a new device", the eight steps in Technical Plan §5. Uses `tests/support/fixtures.ts`'s `test`; the second context is created with `browser.newContext({ ...devices["Pixel 5"] })` plus `installHarness`.
 
-#### 29. `playwright.config.ts` (Modify)
+#### 31. `playwright.config.ts` (Modify)
 
 - **Type / Scope**: Test configuration.
-- **Proposed Changes**: Append the `google-real` project from the Technical Plan §3 table (`devices["Pixel 5"]`, `testMatch: /drive-backup-real\.spec\.ts/`, `workers: 1`; `use.trace` and `use.video` `"off"` when `CI` is set) only when `E2E_GOOGLE_REAL` is set. No `.env` loading in the config.
+- **Proposed Changes**: Append the `google-real` project from the Technical Plan §3 table (`devices["Pixel 5"]`, `testMatch: /drive-backup-real\.spec\.ts/`, `workers: 1`) only when `E2E_GOOGLE_REAL` is set. No `.env` loading in the config.
 
-#### 30. `package.json` (Modify)
+#### 32. `package.json` (Modify)
 
 - **Type / Scope**: Scripts.
 - **Proposed Changes**: `"test:e2e:google": "E2E_GOOGLE_REAL=1 playwright test --project google-real"`.
 
-#### 31. `.github/workflows/e2e.yml` (Modify)
-
-- **Type / Scope**: CI workflow.
-- **Proposed Changes**: `workflow_call.secrets` for the three Google secrets (`required: false`). Job `google-real` (`if: inputs.environment == 'staging'`, `concurrency: { group: google-test-account, cancel-in-progress: false }`, `e2e-setup` with `browsers: chromium` and `isBraveNeeded: "false"`, `E2E_ENV=staging`, `E2E_BASE_URL: ${{ inputs.base_url }}`, `E2E_GOOGLE_REAL=1`, `--project google-real`). `report` needs `[staging-suite, google-real]`.
-
-#### 32. `.github/workflows/update-staging.yml` (Modify)
-
-- **Type / Scope**: CI workflow.
-- **Proposed Changes**: Pass the three Google secrets by name to the `e2e` job.
-
 #### 33. `README.md` (Modify)
 
 - **Type / Scope**: Documentation.
-- **Proposed Changes**: How to create the refresh token without new tooling: run `bun run dev`, connect Drive with the test account on `http://localhost:3000`, copy `refreshToken` from DevTools → Application → IndexedDB → `expense-tracker-drive` → `credentials` → `creds`, then clear that site's data (never click Unlink, which revokes the token). Put the three values in `.env` and in repository secrets (`gh secret set E2E_GOOGLE_REFRESH_TOKEN --repo gammaSpeck/expense-tracker`, same for the other two). The client ID and secret must equal the ones in the GitHub `staging` environment. Note the manual pre-release check of Google's consent screen and a real revoke with a second, personal account.
+- **Proposed Changes**: How to create the refresh token without new tooling: run `bun run dev`, connect Drive with the test account on `http://localhost:3000`, copy `refreshToken` from DevTools → Application → IndexedDB → `expense-tracker-drive` → `credentials` → `creds`, then clear that site's data (never click Unlink, which revokes the token). Put it in `.env` as `E2E_GOOGLE_REFRESH_TOKEN`. Run `bun run test:e2e:google` before each release. Note the manual pre-release check of Google's consent screen and a real revoke with a second, personal account.
 
 ### PR 6: phone
 
-Pending decision D-C (keep or cut the phone project) changes or removes items 34–39.
-
-#### 34. `tests/support/device.ts` (Create)
+#### 34. `tests/support/app.ts` (Modify)
 
 - **Type / Scope**: Test support.
-- **Proposed Changes**: `STAGING_ORIGIN` literal; a `test` extended from `@playwright/test` with a `devicePage` fixture that attaches over CDP, picks the staging page, installs the navigation guard and `installHarness(page)`, clears origin storage via a CDP session, navigates to `/`, and after the test attaches `page.screenshot()` and never closes anything. Exports `test` and `expect`.
+- **Proposed Changes**: `installHarness(target, allowedOrigin?: string)`. The init script receives `allowedOrigin` as its argument and returns before any `localStorage` write when `allowedOrigin` is set and `location.origin !== allowedOrigin`. Existing callers pass nothing and behave as today.
 
-#### 35. `tests/e2e/pwa-device.spec.ts` (Create)
+#### 35. `tests/support/device.ts` (Create)
+
+- **Type / Scope**: Test support.
+- **Proposed Changes**: `export const STAGING_ORIGIN = "https://stage--gamma-expense-tracker.netlify.app"`. Exports `test` (extended from `@playwright/test`) and `expect`. A worker-scoped `devicePage` fixture:
+  1. `chromium.connectOverCDP(process.env.E2E_DEVICE_CDP_URL ?? "http://127.0.0.1:9222")`;
+  2. picks the page from `browser.contexts().flatMap(c => c.pages())` where `new URL(page.url()).origin === STAGING_ORIGIN`, or throws `new Error("Open the ExTrack PWA installed from https://stage--gamma-expense-tracker.netlify.app on the phone, then rerun.")`;
+  3. `installHarness(page, STAGING_ORIGIN)` once;
+  4. before each test (test-scoped auto fixture): CDP `Storage.clearDataForOrigin({ origin: STAGING_ORIGIN, storageTypes: "indexeddb,local_storage" })`, then `page.goto(STAGING_ORIGIN + "/")`;
+  5. after each test: `testInfo.attach("screenshot", { body: await page.screenshot(), contentType: "image/png" })`;
+  6. never closes the browser, context or page.
+
+#### 36. `tests/e2e/pwa-device.spec.ts` (Create)
 
 - **Type / Scope**: E2E test, selected by the `device` project by file name.
-- **Proposed Changes**: "user can add an expense in the installed app on the phone": builds an `InstalledPwaHandle` from `devicePage` (`isStandaloneExpected: true`, `isOfflineReloadSupported: false`) and calls `runInstalledPwaJourney`.
+- **Proposed Changes**: "user can add an expense in the installed app on the phone": calls `runInstalledPwaJourney({ context: devicePage.context(), page: devicePage, isStandaloneExpected: true, isOfflineReloadSupported: false })`.
 
-#### 36. `tests/support/installed-pwa.ts` (Modify)
+#### 37. `tests/support/installed-pwa.ts` and `tests/e2e/pwa-webkit-mobile.spec.ts` (Modify)
 
 - **Type / Scope**: Test support.
-- **Proposed Changes**: Replace `isWebkit` with `isStandaloneExpected` and `isOfflineReloadSupported` in `InstalledPwaHandle` and in `runInstalledPwaJourney`'s two branches. `launchChromiumInstalledPwa` returns a handle with both flags `true`; `launchWebkitInstalledPwa` returns both `false`.
+- **Proposed Changes**: Replace `isWebkit` with `isStandaloneExpected` (guards the standalone check) and `isOfflineReloadSupported` (guards the offline step) in `InstalledPwaHandle` and `runInstalledPwaJourney`. `launchChromiumInstalledPwa` returns both `true`; `launchWebkitInstalledPwa` returns both `false`. Update the comments that name `isWebkit` (`installed-pwa.ts:29, 55, 119-120`; `pwa-webkit-mobile.spec.ts:8`).
 
-#### 37. `playwright.config.ts` (Modify)
+#### 38. `playwright.config.ts` (Modify)
 
 - **Type / Scope**: Test configuration.
 - **Proposed Changes**: Append the `device` project from the Technical Plan §3 table (`testMatch: /pwa-device\.spec\.ts/`, `workers: 1`) only when `E2E_DEVICE` is set.
 
-#### 38. `package.json` (Modify)
+#### 39. `package.json` (Modify)
 
 - **Type / Scope**: Scripts.
-- **Proposed Changes**: `"test:e2e:device": "adb forward tcp:9222 localabstract:chrome_devtools_remote && E2E_ENV=staging E2E_DEVICE=1 playwright test --project device"`.
+- **Proposed Changes**: `"test:e2e:device": "sh -c 'adb forward tcp:9222 localabstract:chrome_devtools_remote && trap \"adb forward --remove tcp:9222\" EXIT && E2E_ENV=staging E2E_DEVICE=1 playwright test --project device'"`. `sh -c` is used because `trap` needs a POSIX shell.
 
-#### 39. `README.md` (Modify)
+#### 40. `README.md` (Modify)
 
 - **Type / Scope**: Documentation.
 - **Proposed Changes**: Phone runbook: `adb` installed (`brew install android-platform-tools`), USB debugging on, "File transfer" USB mode (MIDI mode hides ADB), staging PWA installed from Brave and open, phone unlocked, then `bun run test:e2e:device`.
@@ -855,10 +908,11 @@ Pending decision D-C (keep or cut the phone project) changes or removes items 34
 - **Compilation/Build**: `bun run build` on every PR.
 - **Unit Tests**: `bun run test` (Vitest). From PR 2, `src/content/releaseNotes.test.ts` must pass; check it fails when one annotation is removed (local, not committed).
 - **Static Analysis & Linting**: `bun run check` and `bun run lint` on every PR; the e2e storage guard stays green and its exemption list in `vite.config.ts` only shrinks.
-- **E2E, every PR**: the `chromium` and `webkit` matrix jobs green. PR 1: a deliberately failing local test leaves a trace in `playwright-report/`. PR 3: `playwright test --list` per project shows `@desktop` tests only under `chromium-desktop`, `@webkit-skip` tests under `chromium-mobile` but not `webkit-mobile`, and each project-only spec only under its project; `git diff | grep -n "@webkit-skip"` shows a reason comment on the line above each tag.
-- **E2E, staging (PR 4)**: the first `main` run deploys, `security-headers.spec.ts` passes against the deploy URL (proves `netlify.toml` headers apply to CLI deploys), and `e2e/staging` appears on the commit with a link to the run. Then `gh workflow run update-staging.yml --ref <branch>` once, to confirm manual dispatch works and doesn't cancel a `main` run.
-- **Real Google (PR 5)**: `bun run test:e2e:google` passes locally; after it, the stored token still works (run it twice); the HTML report from a CI run contains no `refresh_token` value (`grep` the downloaded artifact for the first 8 characters of the real token).
-- **Phone (PR 6)**: `bun run test:e2e:device` passes with the staging PWA open. With only the production PWA open, it stops with the "Open the ExTrack PWA installed from …" message; note the expense count on the production app's Home screen before and after, and confirm it is unchanged.
+- **E2E, every PR**: the `chromium` and `webkit` matrix jobs green. PR 1: a deliberately failing local test leaves a trace in `playwright-report/`. PR 3: `playwright test --list` per project shows `@desktop` tests only under `chromium-desktop`, `@webkit-skip` tests under `chromium-mobile` but not `webkit-mobile`, and each project-only spec only under its project; `git diff | grep -n "@webkit-skip"` shows a reason comment on the line above each tag. PR 4: PR Checks still passes with no new permission in `pr-checks.yml`.
+- **E2E, staging (PR 4)**: the dispatch on the PR 4 branch deploys, runs the full suite against the deploy URL and posts no status. After merge, the first `main` run passes `security-headers.spec.ts` and the `client_id` check against the deploy URL, and `e2e/staging` shows `success` on the commit with a link to the run. Two pushes in quick succession leave the first commit at `error` "superseded by a newer commit".
+- **Release gate (PR 4)**: on the next release, `update-release.yml` logs the `e2e/staging` state it read for the parent commit; with a failing or missing status it stops before `git push`, and `release` stays where it was.
+- **Real Google (PR 5)**: `bun run test:e2e:google` passes locally twice in a row (the stored token survives Unlink).
+- **Phone (PR 6)**: `bun run test:e2e:device` passes with the staging PWA open, and `adb forward --list` is empty afterwards. With only the production PWA open, it stops with the "Open the ExTrack PWA installed from …" message; the expense count on the production app's Home screen is the same before and after.
 - **Coverage requirement**: every release-note id annotated, `fixme`, or listed as untested (enforced by item 7). No percentage target.
 
 ---

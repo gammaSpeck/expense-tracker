@@ -1,4 +1,4 @@
-Status: resolved (R1–R13 applied 2026-12-02; D-A…D-E open; X1–X2 declined)
+Status: resolved (R1–R13 applied 2026-12-02; author decisions applied 2026-12-02: D-A Keep, with the status posted from `update-staging.yml` so `e2e.yml` and `pr-checks.yml` need no new permission; D-B full suite; D-C keep, hardened; D-D local only; D-E gate adopted; X1–X2 declined)
 
 # Goldfish Annotated Review Report
 
