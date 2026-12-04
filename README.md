@@ -109,7 +109,7 @@ preview server (local) or a live deployment (staging/production).
 
 ```bash
 bun install
-bunx playwright install --with-deps chromium chrome webkit
+bunx playwright install --with-deps chromium webkit
 ```
 
 Brave is a separate manual install — `brave-mobile-pwa` is skipped automatically when it's
@@ -118,7 +118,7 @@ absent (no error, no config to touch).
 **Run it:**
 
 ```bash
-bun run test:e2e             # full suite, local build (chromium-desktop + brave/chrome/webkit installed-PWA journeys)
+bun run test:e2e             # full suite, local build (chromium-desktop + Brave/WebKit installed-PWA journeys)
 bun run test:e2e:staging     # @smoke subset against staging
 bun run test:e2e:production  # @smoke subset against production
 ```
