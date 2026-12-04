@@ -61,18 +61,18 @@ async function saveExpense(page: Page): Promise<void> {
   await expect(page.getByText("Expense added")).toBeVisible();
 }
 
-/** Reads the saved expense's photo: its data URL, decoded byte size, and long edge in px. */
+/** Reads the saved expense's photo: its data URL, decoded byte size, and size in px. */
 async function readStoredPhoto(page: Page) {
   const [expense] = await readExpenses(page);
   const attachment = expense.attachment ?? "";
   const bytes = Buffer.from(attachment.slice(attachment.indexOf(",") + 1), "base64").length;
-  const longEdge = await page.evaluate(async (src) => {
+  const { width, height } = await page.evaluate(async (src) => {
     const img = new Image();
     img.src = src;
     await img.decode();
-    return Math.max(img.naturalWidth, img.naturalHeight);
+    return { width: img.naturalWidth, height: img.naturalHeight };
   }, attachment);
-  return { attachment, bytes, longEdge };
+  return { attachment, bytes, width, height, longEdge: Math.max(width, height) };
 }
 
 test.describe("receipt-photo", () => {
@@ -105,6 +105,28 @@ test.describe("receipt-photo", () => {
     expect(bytes).toBeLessThanOrEqual(524_288);
     expect(longEdge).toBe(1200);
   });
+
+  for (const [width, height] of [
+    [4000, 1],
+    [1, 4000],
+  ]) {
+    test(`Very thin ${width} × ${height} photo is stored with both sides at least 1 px`, async ({
+      page,
+    }) => {
+      await openAddForm(page);
+      // Scaled to 1600 px, the 1 px side rounds to 0 unless clamped, and toBlob then fails.
+      const buffer = await drawImage(page, "gradient", width, height, "image/png");
+      await page.setInputFiles(INPUT, { name: "receipt.png", mimeType: "image/png", buffer });
+
+      await expect(page.getByAltText("Attachment preview")).toBeVisible();
+      await saveExpense(page);
+
+      const stored = await readStoredPhoto(page);
+      expect(stored.attachment.startsWith("data:image/jpeg;base64,")).toBe(true);
+      expect(Math.min(stored.width, stored.height)).toBeGreaterThanOrEqual(1);
+      expect(stored.longEdge).toBeLessThanOrEqual(1600);
+    });
+  }
 
   test("Photo over the cap at the floor is rejected", async ({ page }) => {
     await openAddForm(page);
