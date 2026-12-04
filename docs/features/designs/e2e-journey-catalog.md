@@ -19,7 +19,7 @@ The design also adds three things the suite cannot do today:
 
 - run against the deployed staging site after every merge, and record whether that commit passed;
 - exercise real Google Drive with a dedicated test account, without the account's long-lived token ever reaching the browser or a test report;
-- run the installed-app journey on demand against the ExTrack PWA installed from Brave on a spare Android phone, pinned to the staging origin (Technical Plan §7).
+- run the installed-app journey on demand against the ExTrack PWA installed from Brave on the developer's Android phone, pinned to the staging origin (§7).
 
 **Already built, not re-planned here.** Branch `chore/e2e-pr-filter-lint-guard` already contains:
 
@@ -29,52 +29,56 @@ The design also adds three things the suite cannot do today:
 
 The brainstorm brief, with both review rounds, is [`concepts_brief.md`](./e2e-journey-catalog-review/concepts_brief.md).
 
-**Terms used below.**
+### Terms
 
 - **`vp`**: the Vite+ command-line tool (`vite-plus`) that runs the build, Vitest, oxlint and the formatter. `bun run test` calls `vp test`; `bun run lint` calls `vp lint`.
 - **`pr-checks.yml` and `e2e.yml`**: `pr-checks.yml` runs on every PR and calls `e2e.yml` as a reusable workflow with `environment: local`. `e2e.yml` accepts `local`, `staging` or `production`.
-- **`E2E_ENV` and `E2E_BASE_URL`**: `tests/support/env.ts` maps `E2E_ENV` to a URL (`local` → `http://localhost:4173`, which also starts a local preview server; `staging` → the staging URL; `production` → `https://extrack.madhukm.com`). `E2E_BASE_URL` overrides that URL. `isDeployed` is true for any value other than `local`.
+- **`E2E_ENV` and `E2E_BASE_URL`**: `tests/support/env.ts` maps `E2E_ENV` to a URL (`local` → `http://localhost:4173`, which also starts a local preview server; `staging` → the staging URL; `production` → `https://extrack.madhukm.com`). `E2E_BASE_URL` overrides that URL; after item 25, only when it is not empty. `isDeployed` is true for any `E2E_ENV` other than `local`.
 - **`installHarness`** (`tests/support/app.ts`): accepts a page or a browser context. It answers the analytics proxy (`/xtk/*`, which `public/_redirects` forwards to PostHog) and Google Fonts with empty responses, and adds an init script that presets theme (dark), currency (INR) and the backup reminder (never) in `localStorage`.
+- **`tests/support/fixtures.ts`**: exports the `test` every spec imports. Its `page` fixture calls `installHarness(page)`, and an automatic fixture fails a test that logs an unexpected console error.
 - **`gotoApp`** (`tests/support/app.ts`): navigates, then waits until IndexedDB holds the default categories.
 - **`seedExpenses`** (`tests/support/db.ts`): writes expense rows straight into IndexedDB, then reloads the page.
+- **Installed-app journey**: `runInstalledPwaJourney` in `tests/support/installed-pwa.ts`. It checks the app runs standalone (where the browser can), adds an expense with the floating Add button, sees it in the list, checks a service worker is registered, and, on Brave only, reloads offline. Three specs run it: Brave in an `--app` window (`brave-mobile-pwa`), WebKit in a normal tab (`webkit-mobile-pwa`; Playwright's WebKit has no installed-app mode), and the phone (`device`). Each launcher returns an `InstalledPwaHandle`: the context, the page, and flags saying which steps apply.
+- **`e2e/staging`**: a commit status (a named result GitHub shows on a commit) that this design posts for each staging run (§4).
+- **Production check**: `gh workflow run e2e.yml -f environment=production`, the existing manual run of the `@smoke` tests against production.
 - **Drive backup folder**: the app uploads backups to a Drive folder named `ExTrack Backups`.
+- **EGM**: the design-review workflow that produced this document; `AGENTS.md` ("EGM artifacts") says where its files go.
 
 ## The Problem
 
-**What exists today.** 23 Playwright spec files (130 tests) and 4 Vitest unit-test files. The full local suite runs on PRs in under 2 minutes (author-reported). Tests fake Google with `page.route` (`tests/support/mock-drive.ts`). Three projects run: `chromium-desktop`, `brave-mobile-pwa`, `webkit-mobile-pwa`. 128 of the 130 tests run in `chromium-desktop` at 1280×720. That is above the app's 1024 px mobile breakpoint (`src/hooks/use-mobile.tsx`), so they test the sidebar layout. Only the two installed-app journeys see the phone layout (floating Add button, bottom navigation).
+**What exists today.** 23 Playwright spec files (130 tests) and 4 Vitest unit-test files. The full suite runs on PRs in under 2 minutes (author-reported; not measured for this design). Tests fake Google with `page.route` (`tests/support/mock-drive.ts`). Three projects run: `chromium-desktop`, `brave-mobile-pwa`, `webkit-mobile-pwa`. 128 of the 130 tests run in `chromium-desktop` at 1280×720. That is above the app's 1024 px mobile breakpoint (`src/hooks/use-mobile.tsx`), so they test the sidebar layout. Only the Brave and WebKit runs of the installed-app journey see the phone layout (floating Add button, bottom navigation).
 
-**What is wrong with it:**
+**What is wrong with it.**
 
 1. **Nobody can tell which features are covered.** Test titles describe code and test data ("fixes TagTab.tsx:17", "mixed5 tag usage counts"), not user behavior. Nothing links the 33 entries in `src/content/releaseNotes.ts` to tests. The brainstorm audit found at least five shipped features with no test, for example duplicate-save protection (`1.0.2-duplicate-save`) and weekly and monthly backup reminders (`1.5.0-backup-reminders`).
 2. **Failures leave little to inspect.** `trace` is `on-first-retry`, and local runs have 0 retries, so a local failure never records a trace. The HTML report is produced only in CI. There is no switch for screenshots or video when the developer wants to look at a passing run before a release.
 3. **The deployed site is never tested automatically.** `update-staging.yml` deploys staging only for commits whose message starts with `feat` or `fix`, so `refactor` and `chore(deps)` merges reach production without ever reaching staging. Nothing runs tests after a staging deploy. The existing `deployed` job in `e2e.yml` runs `@smoke` only, and only when started by hand. Before merging the release PR, the developer has no record of whether the code about to ship passed on staging.
 4. **Real Google Drive is never exercised.** Every Drive test is mocked. If Google changes the Drive API contract, or the app's OAuth client configuration breaks, no test notices. A real-Google test that gives the browser the real token is dangerous: the app's Unlink button revokes the refresh token at Google (`src/hooks/useDriveConnection.ts:24`), and Playwright traces record request bodies, so one run could destroy the token or leak it into a CI artifact on a public repository.
-5. **The real installed app is never exercised.** The `brave-mobile-pwa` project imitates an installed app on desktop. The phone check on 2026-11-28 proved that Playwright can attach to the PWA installed from Brave on Android over ADB and drive it. But that same connection exposes the production install holding the developer's real data, and the existing helper `installHarness(context)` writes settings into every page of a browser context, so reusing today's helpers on the phone could change production data.
+5. **The real installed app is never exercised.** The `brave-mobile-pwa` project imitates an installed app on desktop. The phone check on 2026-11-28 proved that Playwright can attach to the PWA installed from Brave on Android over ADB (Android Debug Bridge, the USB debugging link) and drive it. But that same connection exposes the production install holding the developer's real data, and the existing helper `installHarness(context)` writes settings into every page of a browser context, so reusing today's helpers on the phone could change production data.
 6. **On-demand tests would leak into every run.** `playwright test` runs every project in the config. Listing Google or phone projects in `projects` unconditionally would make every PR run fail for lack of a token or a phone.
 
 ## Goals
 
-1. **Catalog.** `playwright test --list --project chromium-mobile --project chromium-desktop` prints the feature list. Every new or reworded test title reads `user can …` or `user can't …`, with the area given by the file name.
-2. **Release-note catalog.** Every entry in `src/content/releaseNotes.ts` is listed in the catalog in exactly one way:
-   - a `release-note` annotation on a test that proves it;
-   - a `test.fixme` placeholder carrying that annotation;
-   - an entry in `tests/e2e/untested-release-notes.ts` with a reason it cannot be tested.
+1. **Catalog.** `playwright test --list --project chromium-mobile --project chromium-desktop` prints the feature list. Every new or reworded test title reads `user can …` or `user can't …`, with the area given by the file name. After PR 6 the list is partial: the item 8 titles and every new test read this way, and the other titles change when their file is next touched (Non-Goals).
+2. **Release-note catalog.** Every entry in `src/content/releaseNotes.ts` is either annotated or untested, never both:
+   - **annotated**: a `release-note` annotation on a test that proves it, or on a `test.fixme` placeholder for a journey not yet written (a note can have both);
+   - **untested**: an entry in `tests/e2e/untested-release-notes.ts` with a reason it cannot or need not be tested.
 
-   A unit test fails when a release-note id is missing from all three. It checks that a note is listed, not that its test passes.
+   A unit test fails when an id is neither, or when an annotation or untested entry names an id that isn't in `releaseNotes.ts`. It checks that a note is listed, not that its test passes.
 
 3. **Evidence.** Every failed test keeps a trace. `E2E_SHOTS=1` records a screenshot for every test and `E2E_VIDEO=1` a video. The HTML report is produced locally as well as in CI.
 4. **Smaller suite, same coverage.** Delete `storage-persistence.spec.ts` and the "service worker registers" test; both are proven by other tests. The 15 filter journeys stay: `src/lib/transactionFilters.test.ts` covers only amount parsing, date-preset ranges and chip labels, not the matching rules the journeys check.
-5. **Staging check.** Every push to `main` except release-please's release commit is built on a GitHub runner without any Netlify credential, then deployed to staging with the Netlify CLI at `https://stage--gamma-expense-tracker.netlify.app`. The workflow runs the full suite on both engines against the URL that the deploy command returns, and posts a commit status named `e2e/staging` on that commit: `success`, `failure`, `error` "staging deploy failed", or `error` "superseded by a newer commit".
+5. **Staging check.** Every push to `main` except release-please's release commit is built on a GitHub runner without any Netlify credential, then deployed to staging with the Netlify CLI under the alias `https://stage--gamma-expense-tracker.netlify.app`. The workflow runs the same projects as a PR, on both engines, against that deploy's own URL, and posts a commit status named `e2e/staging` on that commit: `success`, `failure`, `error` "staging deploy failed", or `error` "run cancelled".
 6. **Release gate.** `update-release.yml` moves the `release` branch (which Netlify deploys to production) only if `e2e/staging` is `success` on the release commit's parent. Otherwise it fails with "staging tests did not pass for <sha>; production not updated".
 7. **Real Google, locally.** One journey runs against real Google Drive with the test account: connect, set the passphrase, back up, download the file through the Drive API, import it in a fresh browser context, see the marker transaction, unlink. It runs only on the developer's machine, from `.env`. The real refresh token never enters the browser, a trace, a video or a report.
-8. **Phone layout first, on both engines.** Every PR runs the whole suite at phone size twice: on Chromium with the Pixel 5 profile (`chromium-mobile`, the engine behind Android Chrome and Brave) and on WebKit with the iPhone 14 profile (`webkit-mobile`, the engine behind iOS Safari). The two engines run as parallel CI jobs. Tests tagged `@desktop` (sidebar navigation, layout above 1024 px, wide tables) run only at 1280×720 on Chromium in `chromium-desktop`, never at phone size and never on WebKit.
-9. **Phone.** `bun run test:e2e:device` runs the installed-app journey (launch, add an expense with the floating button, see it in the list) against the staging PWA installed from Brave on the Android phone. It acts only on the page whose origin is exactly `https://stage--gamma-expense-tracker.netlify.app`, whatever `E2E_ENV` or `E2E_BASE_URL` say, and its harness writes nothing on any other origin.
+8. **Phone layout first, on both engines.** Every PR runs every test not tagged `@desktop` at phone size twice: on Chromium with the Pixel 5 profile (`chromium-mobile`, the engine behind Android Chrome and Brave) and on WebKit with the iPhone 14 profile (`webkit-mobile`, the engine behind iOS Safari). The two engines run as parallel CI jobs. Tests tagged `@desktop` (defined in §3) run only in `chromium-desktop`.
+9. **Phone.** `bun run test:e2e:device` runs the installed-app journey against the staging PWA installed from Brave on the Android phone. It picks the page whose origin is exactly `https://stage--gamma-expense-tracker.netlify.app`, whatever `E2E_ENV` or `E2E_BASE_URL` say, and its harness writes nothing on any other origin. The journey's own URL checks still use `BASE_URL`, so a stray `E2E_BASE_URL` makes the run fail; it never makes it act on another page.
 10. **On-demand isolation.** A plain `bun run test:e2e`, and every CI run, never load the `google-real` or `device` projects.
 11. **Rule for future work.** `AGENTS.md` requires that any change needing a release note also adds or updates a journey test carrying that note's annotation.
 
 ## Non-Goals
 
-- **Rewriting existing specs into area files in one pass.** Area moves, title rewording, role/label locators and removal of storage assertions happen when a file is next touched. This design names the target areas (Technical Plan section 2); it does not schedule the moves.
+- **Rewriting existing specs into area files in one pass.** Area moves, title rewording, role/label locators and removal of storage assertions happen when a file is next touched. This design names the target areas (§2); it does not schedule the moves.
 - **One storage-aware test module.** See Future Improvements; `tests/support/db.ts` stays.
 - **Pixel-by-pixel screenshot comparison.** The UI is expected to change in a rebuild.
 - **Running the phone project in CI** or on a self-hosted runner.
@@ -89,8 +93,8 @@ The brainstorm brief, with both review rounds, is [`concepts_brief.md`](./e2e-jo
 
 ## Open Questions
 
-- **CI timing of the `webkit` job.** Measured only on the developer's Mac. Resolved by the first PR 3 run.
-- **The `deploy_url` field name** in `netlify deploy --json` output. Resolved by PR 4's first run, which prints the JSON keys.
+- **CI time of each engine job.** PR time was measured only on the developer's Mac, without `chromium-desktop` and the installed-app projects. Resolved by the first PR 3 run.
+- **The per-deploy URL.** Is `https://<deploy_id>--gamma-expense-tracker.netlify.app` served as expected: the deploy just made, with `netlify.toml` headers and `public/_redirects` applied? Resolved by PR 4's branch dispatch (item 27). If `deploy_id` is missing from the CLI's JSON output, the deploy step fails (item 22).
 
 ## Critical User Journeys (CUJs)
 
@@ -100,19 +104,19 @@ The users here are the developer and the CI system.
 
 - **Given**: Dependabot opens a PR that changes `package.json` and `bun.lock`.
 - **When**: PR Checks runs.
-- **Then**: the `changes` job outputs `isCodeChanged=true`. Two jobs start in parallel. The `chromium` job runs the full suite in `chromium-mobile`, the `@desktop` set in `chromium-desktop`, and the Brave installed-app journey. The `webkit` job runs the full suite in `webkit-mobile` and the WebKit journey in a normal tab. Neither `google-real` nor `device` loads. Each job uploads its own HTML report, and a failure keeps a trace.
+- **Then**: the `changes` job outputs `isCodeChanged=true` (the PR is not from release-please and changes more than docs or non-E2E CI files). Two jobs start in parallel. The `chromium` job runs every test not tagged `@desktop` in `chromium-mobile`, the `@desktop` set in `chromium-desktop`, and the Brave installed-app journey. The `webkit` job runs `webkit-mobile` and the WebKit installed-app journey in a normal tab. Neither `google-real` nor `device` loads. Each job uploads its own HTML report, and a failure keeps a trace.
 
 ### CUJ 2: A merge to `main` is tested on staging
 
 - **Given**: a `refactor:` commit lands on `main`.
 - **When**: `update-staging.yml` runs.
-- **Then**: it posts `e2e/staging: pending` on the commit, builds the app without any Netlify credential, and deploys `dist/` with `netlify deploy --no-build --alias stage --json`. It then runs the full suite on both engines against the deploy URL the command returned, and sets `e2e/staging` to `success` or `failure`. If the deploy itself fails, the status is `error` "staging deploy failed"; if a newer push cancels the run, it is `error` "superseded by a newer commit". The whole deploy is visible in the Actions log.
+- **Then**: it builds the app without any Netlify credential and deploys `dist/` under the `stage` alias. It runs the same projects as a PR, on both engines, against that deploy's own URL, then sets `e2e/staging` to `success` or `failure`. If the deploy itself fails, the status is `error` "staging deploy failed"; if the run is cancelled, it is `error` "run cancelled". The whole deploy is visible in the Actions log.
 
 ### CUJ 3: A release reaches production only if its code passed on staging
 
-- **Given**: the release-please PR is open, and its base commit is the latest `main` commit.
+- **Given**: the release-please PR is open, its base commit is the latest `main` commit, and that commit's staging run has finished.
 - **When**: the developer checks `e2e/staging` on that base commit, then merges the release PR. release-please tags the release commit, and the tag push starts `update-release.yml`.
-- **Then**: `update-release.yml` reads `e2e/staging` on the release commit's parent. If it is `success`, it moves `release` to the tag and Netlify deploys production. If not (still `pending`, or `failure`, or `error`), the job fails with "staging tests did not pass for <sha>; production not updated", and production stays on the previous release; the tag and GitHub release already exist. Once staging is green, `gh run rerun <run-id>` promotes it.
+- **Then**: `update-release.yml` reads `e2e/staging` on the release commit's parent. If it is `success`, it moves `release` to the tag and Netlify deploys production. If not (no status yet, `failure` or `error`), the job fails with "staging tests did not pass for <sha>; production not updated", and production stays on the previous release; the tag and GitHub release already exist. Recovery: rerun the parent's `update-staging` run if it did not end with `success`; once `e2e/staging` is `success`, `gh run rerun <run-id>` on the failed `update-release.yml` run promotes the release.
 
 ### CUJ 4: The real Google journey runs without exposing the account
 
@@ -124,7 +128,7 @@ The users here are the developer and the CI system.
 
 - **Given**: the staging PWA is installed from Brave on the phone and open, the phone is unlocked and connected by USB.
 - **When**: the developer runs `bun run test:e2e:device`.
-- **Then**: the run attaches to the staging page, clears that origin's IndexedDB and localStorage, runs the installed-app journey with real touch input, and attaches a screenshot to the HTML report. The production PWA's data is unchanged. If the staging PWA is not open, the run stops before the test with "Open the ExTrack PWA installed from https://stage--gamma-expense-tracker.netlify.app on the phone, then rerun." The `adb` port forward is removed when the run ends.
+- **Then**: the run attaches to the staging page, clears that origin's IndexedDB and localStorage, runs the installed-app journey, and attaches a screenshot to the HTML report. Playwright clicks instead of tapping, because a browser attached over CDP (the Chrome DevTools Protocol) has no touch emulation. The production PWA's data is unchanged. If the staging PWA is not open, the run stops before the test with "Open the ExTrack PWA installed from https://stage--gamma-expense-tracker.netlify.app on the phone, then rerun." The `adb` port forward is removed when the run ends.
 
 ### CUJ 6: A new release note cannot go unlisted
 
@@ -155,15 +159,14 @@ Three pieces link `src/content/releaseNotes.ts` to tests:
 - **Placeholder**: `test.fixme("user can …", { annotation: { type: "release-note", description: "<id>" } }, async () => {})` in the spec file that owns the area. It shows in `--list` as skipped.
 - **Untested list**: `tests/e2e/untested-release-notes.ts` exports `UNTESTED_RELEASE_NOTES: { id: string; reason: string }[]`. Playwright never loads it, because it doesn't end in `.spec.ts`.
 
-`src/content/releaseNotes.test.ts` (Vitest, runs in `vp test`) reads every `tests/e2e/*.spec.ts` file as text, collects ids from `type: "release-note", description: "<id>"`, imports `UNTESTED_RELEASE_NOTES`, and asserts three things:
+`src/content/releaseNotes.test.ts` (Vitest, runs in `vp test`) reads every `tests/e2e/*.spec.ts` file as text, collects ids from `type: "release-note", description: "<id>"`, imports `UNTESTED_RELEASE_NOTES`, and asserts Goal 2's two rules:
 
-1. every release-note id is in exactly one of: annotated tests (including `fixme`), the untested list;
-2. no annotation names an id that isn't in `releaseNotes.ts`;
-3. no id is both annotated and in the untested list.
+1. every release-note id is annotated (by a test or a `fixme`) or untested, and none is both;
+2. no annotation or untested entry names an id that isn't in `releaseNotes.ts`.
 
-The check reads text instead of running Playwright's `--list`, so it needs no browser and runs in under a second. It checks that each note is listed, not that its test passes. Its blind spots: an annotation inside a comment, on a `test.skip`, or in a spec that only runs on demand (`drive-backup-real.spec.ts`) still counts; an annotation in a shape the regular expression doesn't match is invisible and shows as a missing id.
+The check reads text instead of running Playwright's `--list`, so it needs no browser. It checks that each note is listed, not that its test passes. Its blind spots: an annotation inside a comment, on a `test.skip`, or in a spec that only runs on demand (`drive-backup-real.spec.ts`) still counts; an annotation in a shape the regular expression doesn't match is invisible and shows as a missing id.
 
-**Rule for future changes (Goal 11).** `AGENTS.md`, next to the release-note rule, requires every new release note to be listed in one of the three ways above. The unit test enforces it on every PR.
+**Rule for future changes (Goal 11).** `AGENTS.md`, next to the release-note rule, requires every new release note to be annotated or untested (Goal 2). The unit test enforces it on every PR.
 
 **Journeys and areas.** A journey is one user goal, from opening the app to a result the user can see. Its title reads `user can …` or `user can't …`, makes sense without its `describe` block, and names no test data, file path, test ID or storage key. The area comes from the file name. When a spec is next touched, its tests move into their area file:
 
@@ -183,32 +186,41 @@ Specs tied to one project keep their own files, because each project selects its
 
 ### 3. Projects and tags
 
-The four project-only specs are matched by file name: `PROJECT_SPECS = /(pwa-standalone-brave|pwa-webkit-mobile|pwa-device|drive-backup-real)\.spec\.ts/`. Three tags remain, and none is a prefix of another: `@smoke` (the manual deployed check), `@desktop` (sidebar layout only) and `@webkit-skip` (a Playwright WebKit driver limitation, each with a comment naming it).
+The four project-only specs are matched by file name: `PROJECT_SPECS = /(pwa-standalone-brave|pwa-webkit-mobile|pwa-device|drive-backup-real)\.spec\.ts/`. Two tags remain, and neither is a prefix of the other: `@smoke` (the manual deployed check) and `@desktop`. **`@desktop`** marks a test that needs the sidebar layout above 1024 px: sidebar navigation, wide layouts and wide tables. Those tests run only in `chromium-desktop` at 1280×720; every other test runs at phone size in `chromium-mobile` and `webkit-mobile`.
 
-| Project             | Device                | Selection                                                           | Workers          | Present when                 |
-| :------------------ | :-------------------- | :------------------------------------------------------------------ | :--------------- | :--------------------------- |
-| `chromium-mobile`   | Pixel 5               | `testIgnore: PROJECT_SPECS`, `grepInvert: /@desktop/`               | 4 in CI          | always                       |
-| `webkit-mobile`     | iPhone 14             | `testIgnore: PROJECT_SPECS`, `grepInvert: /@desktop\|@webkit-skip/` | 4 in CI          | always                       |
-| `chromium-desktop`  | Desktop Chrome        | `testIgnore: PROJECT_SPECS`, `grep: /@desktop/`                     | 4 in CI          | always                       |
-| `brave-mobile-pwa`  | Brave `--app`         | `testMatch: /pwa-standalone-brave\.spec\.ts/`                       | default          | always (skips without Brave) |
-| `webkit-mobile-pwa` | iPhone 14, normal tab | `testMatch: /pwa-webkit-mobile\.spec\.ts/`                          | default          | always                       |
-| `google-real`       | Pixel 5               | `testMatch: /drive-backup-real\.spec\.ts/`                          | 1 (`workers: 1`) | `E2E_GOOGLE_REAL=1`          |
-| `device`            | the phone             | `testMatch: /pwa-device\.spec\.ts/`                                 | 1 (`workers: 1`) | `E2E_DEVICE=1`               |
+| Project             | Device                | Selection                                             | Workers          | Present when                 |
+| :------------------ | :-------------------- | :---------------------------------------------------- | :--------------- | :--------------------------- |
+| `chromium-mobile`   | Pixel 5               | `testIgnore: PROJECT_SPECS`, `grepInvert: /@desktop/` | 4 in CI          | always                       |
+| `webkit-mobile`     | iPhone 14             | `testIgnore: PROJECT_SPECS`, `grepInvert: /@desktop/` | 4 in CI          | always                       |
+| `chromium-desktop`  | Desktop Chrome        | `testIgnore: PROJECT_SPECS`, `grep: /@desktop/`       | 4 in CI          | always                       |
+| `brave-mobile-pwa`  | Brave `--app`         | `testMatch: /pwa-standalone-brave\.spec\.ts/`         | default          | always (skips without Brave) |
+| `webkit-mobile-pwa` | iPhone 14, normal tab | `testMatch: /pwa-webkit-mobile\.spec\.ts/`            | default          | always                       |
+| `google-real`       | Pixel 5               | `testMatch: /drive-backup-real\.spec\.ts/`            | 1 (`workers: 1`) | `E2E_GOOGLE_REAL=1`          |
+| `device`            | the phone             | `testMatch: /pwa-device\.spec\.ts/`                   | 1 (`workers: 1`) | `E2E_DEVICE=1`               |
 
 - The on-demand projects are appended with a spread: `...(process.env.E2E_GOOGLE_REAL ? [googleRealProject] : [])`. Without the variable, Playwright doesn't know the project exists, so `playwright test` can't run it.
-- Scripts: `test:e2e:google` is `E2E_GOOGLE_REAL=1 playwright test --project google-real`; `test:e2e:device` is given in §7.
+- Scripts: `test:e2e:google` is `E2E_GOOGLE_REAL=1 playwright test --project google-real`; `test:e2e:device` is in item 39.
 - `E2E_ENV=staging` in the device script stops the config's `webServer` from building the app locally.
 - **Moving to phone size.** Today's `chromium-desktop` becomes `chromium-mobile` with `devices["Pixel 5"]`, and a new `webkit-mobile` project uses `devices["iPhone 14"]`. Tests that only make sense on the sidebar layout get `@desktop`. For example, "sidebar Add Expense navigates to /add and no FAB exists" (`home.spec.ts:37`) becomes `@desktop`, and a new phone-size journey covers the floating Add button.
-- **Measured on 2026-11-28:** locally on the developer's Mac, 4 workers, the 128 tests outside the installed-app specs, with a throwaway config. Not measured in CI.
+- **Measured on 2026-11-28.** Locally on the developer's Mac, 4 workers, one run of the 128 tests outside the installed-app specs, with a throwaway config. Not measured in CI.
 
   | Profile           | Passed | Failed | Skipped | Wall time |
   | :---------------- | -----: | -----: | ------: | --------: |
   | Chromium, Pixel 5 |    125 |      2 |       1 |      53 s |
   | WebKit, iPhone 14 |    114 |     13 |       1 |      53 s |
 
-  Every failure is resolved in PR 3 before the new projects are switched on. Causes and files are in the Detailed Implementation Plan, items 12–17: two app bugs (a bar covering the date picker in Add many on phones; the browser's own form validation hiding "Pick a time" on WebKit), one test-harness bug (`gotoApp` never waits), one test image tuned to Chromium, and two Playwright WebKit driver limitations.
+  Every failure is fixed in PR 3 before the new projects are switched on:
 
-- **`@webkit-skip`** exists only for Playwright WebKit driver limitations, each with a comment naming the limitation. It is not a way to hide app bugs.
+  | Chromium | WebKit | Cause                                                                  | Fixed by |
+  | -------: | -----: | :--------------------------------------------------------------------- | :------- |
+  |        — |      9 | test harness: `gotoApp` never waits, so seeding finds no categories    | item 12  |
+  |        1 |      1 | the sidebar-only test now runs at phone size                           | item 13  |
+  |        1 |      — | app bug: the Save all bar covers the date picker in Add many on phones | item 14  |
+  |        — |      1 | app bug: the browser's own form validation hides "Pick a time"         | item 15  |
+  |        — |      1 | Playwright WebKit driver limitation: reload while offline              | item 16  |
+  |        — |      1 | test image tuned to Chromium's JPEG encoder                            | item 17  |
+
+- **WebKit-only skips.** Two tests hit Playwright WebKit driver limitations (item 16). Each calls `test.skip(browserName === "webkit", "Playwright WebKit: …")`, so the reason shows in the report. This is never used to hide an app bug.
 - **Engine matrix in CI.** `e2e.yml`'s `local` job becomes a matrix of two jobs with `fail-fast: false`, so one engine's failure doesn't cancel the other:
 
   | Job        | Projects                                                  | Browsers installed | Brave |
@@ -216,49 +228,51 @@ The four project-only specs are matched by file name: `PROJECT_SPECS = /(pwa-sta
   | `chromium` | `chromium-mobile`, `chromium-desktop`, `brave-mobile-pwa` | `chromium`         | yes   |
   | `webkit`   | `webkit-mobile`, `webkit-mobile-pwa`                      | `webkit`           | no    |
   - `.github/actions/e2e-setup` gains two inputs, `browsers` and `isBraveNeeded`, so each job installs only its own engine. Today every run installs Brave, Chromium and WebKit.
-  - Each job runs its own build through the config's `webServer`. The jobs run in parallel, so wall time matches today's single build; no `dist/` hand-off between jobs.
+  - Each job runs its own build through the config's `webServer`. The jobs run in parallel, so wall time is expected to stay close to today's single build (not yet measured in CI); no `dist/` hand-off between jobs.
   - Each job uploads its report as `playwright-report-local-<job>`. The two reports are not merged into one, which avoids a blob reporter, an artifact hand-off and a third job.
-  - This splits by engine, not by test count. If one engine's job later passes about 3 minutes of test time, that job gets `--shard` on top.
+  - This splits by engine, not by test count. If one engine's job later exceeds about 3 minutes of test time, that job gets `--shard` on top.
 
 ### 4. Staging run
 
 ```text
 push to main (not "chore(main): release …")
         │
-update-staging.yml   (job environment: staging)
-  ├─ deploy
-  │    1. post e2e/staging: pending
-  │    2. bun run build        VITE_* from the GitHub "staging" environment; no Netlify credential in this step
-  │    3. netlify deploy --no-build --dir dist --alias stage --json
-  │                            NETLIFY_AUTH_TOKEN and NETLIFY_SITE_ID in this step's env only
-  │       → job output deploy_url
-  ├─ e2e: uses e2e.yml (environment: staging, base_url: <deploy_url>), needs deploy
-  │          └─ staging-suite: matrix chromium | webkit, same projects as PRs, E2E_BASE_URL=<base_url>
-  └─ report (needs deploy + e2e, always)
-         deploy failed     → error   "staging deploy failed"
-         anything cancelled → error   "superseded by a newer commit"
+update-staging.yml   (no concurrency group)
+  ├─ deploy   (GitHub Environment "staging": build values only)
+  │    1. build              VITE_* values; no Netlify credential
+  │    2. netlify deploy --no-build --alias stage
+  │                          Netlify token and site id in this step only
+  │       → base_url = https://<deploy_id>--gamma-expense-tracker.netlify.app
+  ├─ e2e: calls e2e.yml (input environment=staging, base_url), needs deploy
+  │          └─ local job: matrix chromium | webkit, same projects as PRs, E2E_BASE_URL=<base_url>
+  └─ report (needs deploy + e2e; push only; skipped when deploy was skipped)
+         first matching rule wins; all on <github.sha>, target_url = this run
+         anything cancelled → error    "run cancelled"
+         deploy failed      → error    "staging deploy failed"
          tests failed       → failure
-         all passed         → success        (all on <github.sha>, target_url = this run)
+         all passed         → success
 
 update-release.yml   (on tag v*)
   └─ gate: e2e/staging on <tag commit>^ must be success → then git push -f origin release
 ```
 
 - **Deploy from GitHub, not from a branch push.** Today `update-staging.yml` force-pushes `main` to the `staging` branch, and Netlify builds that branch on its own schedule; GitHub never learns when it finishes (Netlify posts commit statuses only for pull-request deploys).
-- **Build without the token.** `netlify deploy --build` would run every build-time dependency in the same process tree as a token that can also deploy production. So the build is its own step with only the `VITE_*` values. The deploy step runs `npx -y netlify-cli@27.20.1 deploy --no-build --dir dist --alias stage --json`, which uploads `dist/` and applies `netlify.toml` headers and `public/_redirects`.
-- **Build values live in GitHub.** A GitHub Environment named `staging` holds the variables `VITE_ENV` (`staging`), `VITE_GOOGLE_CLOUD_DRIVE_OAUTH2_CLIENT_ID` and `VITE_POSTHOG_KEY`, and the secret `VITE_GOOGLE_CLOUD_DRIVE_OAUTH2_CLIENT_SECRET`. All four end up in the public bundle; the secret is stored as a secret only to keep it out of logs. The whole staging build and deploy is then readable in GitHub, and leaving Netlify means replacing one step.
-- **Test the deploy's own URL.** The deploy step reads `deploy_url` from the `--json` output and passes it to `e2e.yml` as input `base_url`, which becomes `E2E_BASE_URL` (already read by `tests/support/env.ts:14`). The tests never depend on the shared `stage--` alias, so a later deploy can't re-point the site in the middle of a run. [INFERENCE: field name `deploy_url`; PR 4's first run prints the JSON keys to confirm it.]
+- **Build without the token.** `netlify deploy --build` would run every build-time dependency in the same process tree as a token that can also deploy production. So the build is its own step with only the `VITE_*` values, and the deploy step uploads the finished `dist/` without building; Netlify still applies `netlify.toml` headers and `public/_redirects`.
+- **Build values live in GitHub.** A GitHub Environment named `staging` holds the variables `VITE_ENV` (`staging`), `VITE_GOOGLE_CLOUD_DRIVE_OAUTH2_CLIENT_ID` and `VITE_POSTHOG_KEY`, and the secret `VITE_GOOGLE_CLOUD_DRIVE_OAUTH2_CLIENT_SECRET`. All four end up in the public bundle; the secret is stored as a secret only to keep it out of logs. The whole staging build and deploy is then readable in GitHub.
+- **Test the deploy's own URL.** Every Netlify deploy also gets its own address, `https://<deploy_id>--gamma-expense-tracker.netlify.app`. The deploy job builds it from the `deploy_id` in the CLI's JSON output and passes it to `e2e.yml` as input `base_url`, which becomes `E2E_BASE_URL`. The tests never use the shared `stage--` alias, so a later deploy, a branch dispatch included, can't change what a run is testing, and overlapping runs are harmless. `stage--` holds whichever deploy finished last; it is for people and the phone, and CI never tests it.
 - **Why a new alias.** The CLI docs say not to reuse a deployed branch's name as an alias, so the address for people and the phone moves from `staging--…` to `stage--gamma-expense-tracker.netlify.app`.
-- **Trigger.** `update-staging.yml` replaces its `feat`/`fix` condition with `github.event_name == 'workflow_dispatch' || !startsWith(github.event.head_commit.message, 'chore(main): release')`. It gains `concurrency: { group: update-staging-${{ github.ref }}, cancel-in-progress: true }`, so a manual branch run never cancels a `main` run. Its permissions drop from `contents: write` to `contents: read`, because it no longer pushes.
-- **The `e2e/staging` status is posted only by `update-staging.yml`.** The `deploy` job posts `pending`; a `report` job in `update-staging.yml` (`needs: [deploy, e2e]`, `if: always() && github.event_name == 'push'`) posts the final state from `needs.deploy.result` and `needs.e2e.result` with `gh api repos/${{ github.repository }}/statuses/${{ github.sha }}`. Both jobs have `permissions: { contents: read, statuses: write }` and `GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}`. Because no job inside `e2e.yml` posts a status, `e2e.yml` never asks for `statuses: write`, and `pr-checks.yml`'s call to it needs no new permission. Manual dispatches (`github.event_name == 'workflow_dispatch'`) post nothing, so a branch run can't mark a `main` commit.
-- **A cancelled run is marked, not left `pending`.** When a newer push cancels a run, `report` still runs (`always()`) and posts `error` "superseded by a newer commit", so no commit stays `pending` and a superseded commit can't pass the release gate.
-- **Release gate.** In `update-release.yml`, before `git push -f origin release`, a step reads `gh api repos/${{ github.repository }}/commits/$(git rev-parse "tags/$TAG^")/status --jq '[.statuses[] | select(.context == "e2e/staging")][0].state'`. Anything but `success` fails the job with "staging tests did not pass for <sha>; production not updated". The workflow adds `statuses: read` to its permissions and `GH_TOKEN`. The release commit's parent is the last `main` commit, which staging deployed and tested. If the release PR was merged before that run finished, the gate fails; `gh run rerun <run-id>` after staging turns green promotes the release.
-- **Why a reusable workflow.** The deploy and the tests are one sequence, so `update-staging.yml` calls `e2e.yml` as a job (`uses: ./.github/workflows/e2e.yml`, `needs: deploy`). Manual staging runs still dispatch `e2e.yml` directly and test the `stage--` alias.
+- **Trigger.** The `feat`/`fix` condition on the `deploy` job is replaced: `deploy` runs on every manual dispatch and on every push to `main` except release-please's release commit (`chore(main): release …`). `e2e` and `report` need `deploy`, so a release commit's run skips all three, cancels nothing and posts nothing. Permissions drop from `contents: write` to `contents: read`, because the workflow no longer pushes.
+- **Cancelled runs.** `update-staging.yml` has no concurrency group. `e2e.yml` already has one (`e2e-<ref>-<event>`, cancel in progress). [INFERENCE] When `update-staging.yml` calls `e2e.yml`, that group is evaluated with the caller's context, so a newer `main` push cancels the older run's tests. If it isn't, two `main` runs overlap, which is harmless because each tests its own deploy URL. A run can also be cancelled by hand.
+- **The `e2e/staging` status is posted only by the `report` job of `update-staging.yml`.** `report` runs after `deploy` and `e2e` whatever their result, on push events only and only when `deploy` was not skipped, and turns their results into one state; the first matching rule in the diagram wins. Only `report` gets `statuses: write`; the `deploy` job, which holds the Netlify token step, gets none. No job inside `e2e.yml` posts a status, so `e2e.yml` never asks for `statuses: write`, and `pr-checks.yml`'s call to it needs no new permission. Manual dispatches post nothing, so a branch run can't mark a `main` commit.
+- **No `pending` status.** A commit has no `e2e/staging` until its run reaches `report`. A cancelled run gets `error` "run cancelled". A run that dies before `report` (a runner failure) leaves no status. The gate accepts only `success`, so none of these can pass it.
+- **Release gate.** In `update-release.yml`, before `release` is moved, one step reads `e2e/staging` on the tag commit's parent. Anything but `success`, including no status, fails the job with "staging tests did not pass for <sha>; production not updated". The parent is the last `main` commit, which staging deployed and tested.
+- **Release merged before its staging run finished.** The author, the only maintainer, merges the release PR only after the base commit's staging run has finished. If it is merged earlier anyway, the gate fails and production stays put. Recovery: rerun the parent's `update-staging` run if it did not end with `success`, then rerun the failed `update-release.yml` run. Accepted as low-likelihood.
+- **Why a reusable workflow.** The deploy and the tests are one sequence, so `update-staging.yml` calls `e2e.yml` as a job that needs `deploy`. A direct `e2e.yml` dispatch with `environment: staging` and no `base_url` tests the `stage--` alias, because an empty `E2E_BASE_URL` falls back to the `E2E_ENV` URL (item 25).
 - **Production deploy unchanged.** `update-release.yml` still points the `release` branch at the release tag, and Netlify deploys that, now behind the gate. Moving production to the same build-then-deploy steps is future work.
 - **Secrets.** `NETLIFY_AUTH_TOKEN` and `NETLIFY_SITE_ID` were added as repository secrets on 2026-11-30. No Google secret is used in CI (§5).
-- **`e2e.yml` inputs.** It gains an optional `base_url` input. The `local` job becomes the engine matrix (section 3). Today's `deployed` job becomes `production` (still `--grep @smoke`, still manual). The `staging-suite` job runs when `environment == 'staging'`, with the same engine matrix as `local`.
+- **`e2e.yml` changes.** It gains an optional `base_url` input. The `local` job becomes the engine matrix (§3) and, from PR 4, also runs the staging suite: it runs for every `environment` except `production`, with `E2E_ENV` and `E2E_BASE_URL` taken from the inputs. PR runs then pass an empty `base_url`, so this change ships with item 25 in PR 4. Today's `deployed` job becomes `production` (still `@smoke`, still manual).
 - **Staging URL in tests.** `tests/support/env.ts` changes `staging` to `https://stage--gamma-expense-tracker.netlify.app`; `STAGING_ORIGIN` in `tests/support/device.ts` uses the same literal.
-- **Full suite on staging.** Tests that can't run against a deployed site keep their `test.skip(isDeployed, …)` or `test.skip(!isDeployed, …)`. Any test that fails only on staging is found and fixed in PR 4 itself, by dispatching `update-staging.yml` on the PR 4 branch before it merges.
+- **Full suite on staging.** Tests that can't run against a deployed site keep their `test.skip(isDeployed, …)` or `test.skip(!isDeployed, …)`. Any test that fails only on staging is found and fixed in PR 4 itself, from a branch dispatch of `update-staging.yml` before it merges (item 27).
 
 ### 5. Real Google
 
@@ -280,8 +294,8 @@ update-release.yml   (on tag v*)
 
 - **Runs only on the developer's machine** (`bun run test:e2e:google`). No CI job, no CI secrets.
 - **`tests/support/real-google.ts`** holds all of it:
-  - Reads three keys from `.env` with Node 24's `util.parseEnv(readFileSync(".env", "utf8"))`: `E2E_GOOGLE_REFRESH_TOKEN`, and the `VITE_GOOGLE_CLOUD_DRIVE_OAUTH2_CLIENT_ID` and `_SECRET` the local build already uses. `process.env` is left untouched, so other `.env` values (such as `NETLIFY_AUTH_TOKEN`) never reach test processes. Because Node uses the same client as the local build, the refresh token minted on `localhost` always matches it.
-  - `getAccessToken()`: exchanges the stored refresh token at `https://oauth2.googleapis.com/token`, caches the result until 60 seconds before expiry, and on `invalid_grant` throws "stored refresh token revoked or expired: create a new one". It never logs a token.
+  - Reads three keys from `process.env`: `E2E_GOOGLE_REFRESH_TOKEN`, and the `VITE_GOOGLE_CLOUD_DRIVE_OAUTH2_CLIENT_ID` and `_SECRET` the local build already uses. Bun loads `.env` into `process.env` for `bun run` scripts, so these keys, like every other `.env` value, reach the Playwright runner and its workers on the developer's machine (Risks & Mitigations). Because Node uses the same client as the local build, the refresh token minted on `localhost` always matches it.
+  - `getAccessToken()`: exchanges the stored refresh token at `https://oauth2.googleapis.com/token` on every call (a run makes a few calls, so there is no cache), and on `invalid_grant` throws "stored refresh token revoked or expired: create a new one". It never logs a token.
   - `installRealGoogle(page)`: the three routes above. The `/token` route answers both grants with the same shape. It asserts the app's code-exchange request carries `code_verifier` and `redirect_uri = <origin>/oauth/callback`, so the app's half of the protocol is still checked.
   - `downloadNewestBackup()`: Node `fetch` calls to the Drive API with the access token. The scope is `drive.file`, and Node uses the same OAuth client as the app, so it sees exactly the files the app created.
 - **The journey** lives in `tests/e2e/drive-backup-real.spec.ts` (selected by the `google-real` project by file name), annotated with `1.5.0-drive-backup`:
@@ -290,14 +304,15 @@ update-release.yml   (on tag v*)
   3. add a marker expense with a unique description (`Drive e2e <run id>`);
   4. back up to Google Drive;
   5. `downloadNewestBackup()`;
-  6. open a second browser context at Pixel 5 size with the same harness, import the file, type the passphrase, merge;
+  6. open a second browser context at Pixel 5 size with the same harness, import the file in merge mode (adds its rows to the existing data), type the passphrase;
   7. find the marker on `/transactions`;
   8. unlink in the first context.
-- **No cleanup step.** Nothing in the test deletes Drive files. The run-unique marker makes a stale file fail loudly, and same-day backups overwrite each other, so the test account grows by about one file a day. With no delete helper, a wrong token in `.env` can't delete anyone's real backups.
+- **No cleanup step.** Nothing in the test deletes Drive files. The run-unique marker makes a stale file fail loudly. Each run uploads one file and a later run on the same day overwrites it, so the test account gains at most one file a day. With no delete helper, a wrong token in `.env` can't delete anyone's real backups.
 - **Why the fresh context matters.** The first context has the passphrase stored, so import there decrypts automatically. The fresh context proves the file restores with only the passphrase, which is what a user on a new phone has.
 - **Traces.** The project keeps `retain-on-failure`. A trace can contain the short-lived access token in Drive request headers; it stays on the developer's machine and expires within an hour.
 - **No redirect registration needed.** Google never sees the app's redirect URI, because the auth page and code exchange are both intercepted. Node's refresh call doesn't use a redirect URI.
-- **OAuth client check on every staging deploy.** The existing `@smoke` test "auth URL construction" in `tests/e2e/drive-oauth.spec.ts` gains an assertion that the `client_id` parameter is not empty. It runs in the staging suite, so a staging build without a client ID fails `e2e/staging` without any Google secret in CI.
+- **Token lifetime.** While an OAuth consent screen is in "Testing" status, Google expires its refresh tokens after 7 days. The publishing status of the client in `.env` is not recorded yet; the author checks it before PR 5, and item 33 gives the steps for making a new token.
+- **OAuth client check on every staging deploy.** The existing `@smoke` test "auth URL construction" in `tests/e2e/drive-oauth.spec.ts` gains an assertion that the `client_id` parameter is not empty, only when `isDeployed`: CI builds for PRs have no OAuth client ID. It runs in the staging suite, so a staging build without a client ID fails `e2e/staging` without any Google secret in CI.
 
 ### 6. Deletions
 
@@ -308,24 +323,25 @@ The 15 filter journeys in `tests/e2e/transaction-filters.spec.ts` stay (Goal 4).
 
 ### 7. Phone (`device` project)
 
-**Decided: the phone runs the installed-app journey only.** The rest of the suite covers the phone layout in CI (section 3). The phone proves what emulation can't: real touch, the real Brave installed window on Android, and the real service worker.
+**Decided: the phone runs the installed-app journey only.** The rest of the suite covers the phone layout in CI (§3). The phone adds what emulation can't: the real Brave installed window on Android, its rendering and its service worker on a real device.
 
-- **Attach.** A worker-scoped `devicePage` fixture in `tests/support/device.ts` calls `chromium.connectOverCDP(process.env.E2E_DEVICE_CDP_URL ?? "http://127.0.0.1:9222")`.
-- **Pick the page.** Among `browser.contexts().flatMap(c => c.pages())`, the one where `new URL(page.url()).origin === STAGING_ORIGIN`, with `STAGING_ORIGIN = "https://stage--gamma-expense-tracker.netlify.app"` written in `tests/support/device.ts` and read from nowhere else. No match → throw `new Error("Open the ExTrack PWA installed from https://stage--gamma-expense-tracker.netlify.app on the phone, then rerun.")` before the test. No other page is ever touched.
-- **Harness only writes on staging.** `installHarness` gains an optional `allowedOrigin` argument. When it is set, the init script returns before writing `localStorage` unless `location.origin === allowedOrigin`. The device fixture calls `installHarness(page, STAGING_ORIGIN)`. Playwright's routes don't see requests a service worker answers, so a route-based navigation guard would not stop a navigation to the production PWA's cached pages; the origin check inside the init script does, because it runs in the page itself.
-- **Before the test.** Call CDP `Storage.clearDataForOrigin({ origin: STAGING_ORIGIN, storageTypes: "indexeddb,local_storage" })`, then navigate to `/`. The service worker and its cache stay, so the app is still "installed".
+- **Attach.** A worker-scoped `devicePage` fixture in `tests/support/device.ts` attaches to the phone's Brave over CDP, through the `adb` port forward on port 9222.
+- **Pick the page.** Of all open pages, it takes the one whose origin is exactly `STAGING_ORIGIN` (`https://stage--gamma-expense-tracker.netlify.app`, written in `tests/support/device.ts` and read from nowhere else). With no match it throws before the test, telling the developer to open the staging PWA. No other page is ever touched.
+- **Harness only writes on staging.** `installHarness` gains an optional `allowedOrigin` argument; its init script writes `localStorage` only when the page's own origin equals it. The device fixture passes `STAGING_ORIGIN`. Playwright's routes don't see requests a service worker answers, so a route-based navigation guard would not stop a navigation to the production PWA's cached pages; the origin check inside the init script does, because it runs in the page itself.
+- **Before the test.** Clear IndexedDB and localStorage for `STAGING_ORIGIN` only, through a CDP session, then open `/`. The service worker and its cache stay, so the app is still installed.
 - **Harness level.** Page-level routes and init scripts only, installed once per worker. Never `context.route`, `context.addInitScript` or `context.setOffline`: the context is the owner's real Brave profile.
-- **Journey.** `tests/e2e/pwa-device.spec.ts`, selected by the `device` project by file name, calls `runInstalledPwaJourney` from `tests/support/installed-pwa.ts`, the same journey the Brave and WebKit specs run. `E2E_ENV=staging` makes `BASE_URL` the staging URL, which the journey compares against. `InstalledPwaHandle` replaces its `isWebkit` flag with two flags:
+- **Journey.** `tests/e2e/pwa-device.spec.ts`, selected by the `device` project by file name, runs the installed-app journey, the same one the Brave and WebKit specs run. `E2E_ENV=staging` makes `BASE_URL` the staging URL, which the journey compares against. `InstalledPwaHandle` replaces its `isWebkit` flag with three flags:
   - `isStandaloneExpected`: true for Brave and the phone, false for WebKit;
-  - `isOfflineReloadSupported`: true for Brave only, because the offline step calls `context.setOffline`, which is banned on the phone and broken in WebKit.
-- **Port forward.** The script opens `adb forward tcp:9222 localabstract:chrome_devtools_remote` and removes it when the run ends (`trap 'adb forward --remove tcp:9222' EXIT`), so no local process can reach the phone's browser afterwards.
+  - `isOfflineReloadSupported`: true for Brave only, because the offline step calls `context.setOffline`, which is banned on the phone and broken in WebKit;
+  - `isTouchSupported`: false for the phone only, because a context attached over CDP has no touch emulation and `tap()` throws there; the journey clicks instead.
+- **Port forward.** The script forwards local port 9222 to the phone's DevTools socket with `adb` and removes the forward when the run ends, so no local process can reach the phone's browser afterwards. A failed forward stops the script before Playwright starts.
 - **Evidence.** After the test, the fixture attaches `page.screenshot()` to the report. Playwright's automatic screenshot, video and trace don't apply to a page it didn't create.
 - **Teardown.** It never closes the browser, context or page, so the PWA keeps running.
 - **Known gap.** A phone-only bug outside this one journey goes unnoticed until it reaches a user.
 
 ## Alternatives Considered
 
-Every alternative below was decided by the author, during the brainstorm (see [`concepts_brief.md`](./e2e-journey-catalog-review/concepts_brief.md), "Alternatives Weighed") or while drafting and reviewing this document. Each reason states the deciding trade-off. Groups follow the order of the Technical Plan.
+The author decided each alternative below, during the brainstorm ([`concepts_brief.md`](./e2e-journey-catalog-review/concepts_brief.md), "Alternatives Weighed") or in review. Each reason states the deciding trade-off. Groups follow the order of the Technical Plan.
 
 ### Evidence and catalog (§1–§2)
 
@@ -370,32 +386,32 @@ Every alternative below was decided by the author, during the brainstorm (see [`
 #### Alternative 7: Keep the suite at desktop size
 
 - **Pros**: No changes; 128 tests already pass.
-- **Cons**: PostHog shows 90% of app opens and 11 of 15 returning people on mobile; the suite tests the sidebar layout they never see.
-- **Reason for Rejection**: It tests the layout used by about 10% of opens and skips the one used by 90%.
+- **Cons**: PostHog shows 90% of app opens and 11 of 15 returning users on mobile; the suite tests the sidebar layout they never see.
+- **Reason for Rejection**: It tests the layout used in 10% of app opens and skips the one used in 90%.
 
 #### Alternative 8: Phone size only, no desktop tests
 
 - **Pros**: Simplest project list.
-- **Cons**: About 4 returning desktop people get a layout nothing tests.
-- **Reason for Rejection**: A small `@desktop` set covers the sidebar, wide layout and wide tables for a few seconds per PR.
+- **Cons**: The 4 of 15 returning users on desktop get a layout nothing tests.
+- **Reason for Rejection**: The `@desktop` set (§3) covers the desktop layout with a few tests per PR.
 
 #### Alternative 9: Full suite at both desktop and phone size
 
 - **Pros**: Both layouts fully covered.
-- **Cons**: Doubles Chromium test time for a layout with about 10% of opens.
-- **Reason for Rejection**: Doubling Chromium time for 10% of opens costs more than the `@desktop` set, which already covers the desktop-only screens.
+- **Cons**: Doubles Chromium test time for a layout used in 10% of app opens.
+- **Reason for Rejection**: Doubling Chromium time for 10% of app opens costs more than the `@desktop` set, which already covers the desktop-only screens.
 
 #### Alternative 10: Full WebKit suite only on staging
 
 - **Pros**: PR time unchanged.
-- **Cons**: An iPhone-engine break is found only after merge; iOS Safari is the largest user group (239 of 493 opens).
-- **Reason for Rejection**: The largest user group's engine would be checked only after merge; running it in parallel on PRs adds little wall time.
+- **Cons**: An iPhone-engine break is found only after merge; iOS Safari is the largest user group (239 of 493 app opens).
+- **Reason for Rejection**: The largest user group's engine would be checked only after merge; running it as a parallel job on PRs is expected to add little wall time (not yet measured in CI).
 
 #### Alternative 11: Only the WebKit installed-app journey
 
 - **Pros**: Nothing new to keep green.
 - **Cons**: An iPhone-engine break outside one journey reaches the largest user group unnoticed.
-- **Reason for Rejection**: One journey leaves every other screen untested on the engine 239 of 493 opens use.
+- **Reason for Rejection**: One journey leaves every other screen untested on the engine used in 239 of 493 app opens.
 
 #### Alternative 12: Merge the two engine reports into one
 
@@ -403,11 +419,11 @@ Every alternative below was decided by the author, during the brainstorm (see [`
 - **Cons**: A blob reporter, an artifact hand-off and a third job running `playwright merge-reports`.
 - **Reason for Rejection**: Three more moving parts to save opening a second artifact.
 
-#### Alternative 13: Select every project's tests by tag
+#### Alternative 13: Select tests by tag, including a `@webkit-skip` tag
 
-- **Pros**: One selection mechanism.
-- **Cons**: Needs `@standalone`, `@webkit`, `@device` and `@google-real` tags, each excluded in every other project's `grepInvert`. `/@webkit/` also matches `@webkit-skip`, so a skipped test would move into the wrong project.
-- **Reason for Rejection**: The four project-only specs are separate files already; selecting them by file name needs no tag registry and has no prefix clash.
+- **Pros**: One selection mechanism for projects and for WebKit skips.
+- **Cons**: Needs `@standalone`, `@webkit`, `@device` and `@google-real` tags, each excluded in every other project's `grepInvert`, and `/@webkit/` also matches `@webkit-skip`. A `@webkit-skip` tag duplicates `test.skip(condition, reason)`, which the suite already uses (`drive-oauth.spec.ts:51`), and needs its own filter, README rule and a check that each tag has a reason comment.
+- **Reason for Rejection**: The four project-only specs are separate files already, so file names select them with no tag registry. The two WebKit skips use `test.skip(browserName === "webkit", reason)`, which puts the reason in the report with no extra filter.
 
 #### Alternative 14: Exclude on-demand projects with `grepInvert` alone
 
@@ -445,7 +461,7 @@ Every alternative below was decided by the author, during the brainstorm (see [`
 
 - **Pros**: Netlify keeps deploying staging as today; no Netlify secrets in GitHub.
 - **Cons**: GitHub never learns when that deploy is live. Netlify posts commit statuses and checks only for pull-request deploys ([Netlify forum, December 2024](https://answers.netlify.com/t/netlify-github-checks-are-not-published-for-direct-commits/131255)), and its outgoing webhook can't send the auth header GitHub's API needs. The only way left is to bake the commit into the build (`/version.json`) and poll the live site every 15 seconds for up to 10 minutes.
-- **Reason for Rejection**: Polling for up to 10 minutes is more machinery than deploying from GitHub, which also keeps the whole staging process readable in one place.
+- **Reason for Rejection**: Polling for up to 10 minutes is more machinery than deploying from GitHub.
 
 #### Alternative 20: CLI deploy with `--alias staging`, keeping the old URL
 
@@ -463,7 +479,7 @@ Every alternative below was decided by the author, during the brainstorm (see [`
 
 - **Pros**: No dependency code runs next to the token on the runner; variables stay in Netlify.
 - **Cons**: Whether `--remote` honors `--alias` and `--context branch:staging` is undocumented in the saved CLI reference.
-- **Reason for Rejection**: It would leave the implementer to test it and choose a fallback; build-then-deploy is fully specified.
+- **Reason for Rejection**: It would leave the implementer to test it and choose a fallback; build-then-deploy uses only documented CLI options (`--no-build`, `--dir`, `--alias`, `--json`).
 
 ### Real Google (§5)
 
@@ -513,7 +529,7 @@ Every alternative below was decided by the author, during the brainstorm (see [`
 
 - **Pros**: The test account stays empty.
 - **Cons**: A destructive helper; a wrong refresh token in `.env` could delete someone's real backups.
-- **Reason for Rejection**: The run-unique marker already makes a stale file fail loudly; the account grows by about one file a day, which costs nothing.
+- **Reason for Rejection**: The run-unique marker already makes a stale file fail loudly; the account gains at most one file a day, which costs nothing.
 
 ### Phone (§7)
 
@@ -551,27 +567,30 @@ Every alternative below was decided by the author, during the brainstorm (see [`
 
 ## Non-Functional Requirements
 
-- **Secrets.** CI uses only `NETLIFY_AUTH_TOKEN` and `NETLIFY_SITE_ID` (repository secrets, added 2026-11-30), present only in the env of the deploy step, never during the build; plus the four staging build values in the GitHub `staging` environment. The Google refresh token lives only in the developer's `.env` (gitignored); only Node-side test code reads it, it never logs it, and the browser sees only `rt-fake` and a short-lived access token.
-- **Production data.** Nothing in this design reaches production except the existing manual `@smoke` run and the release gate, which only reads a commit status. On the phone, the harness acts only on the page whose origin is exactly `https://stage--gamma-expense-tracker.netlify.app`, writes `localStorage` only on that origin, and clears storage only for that origin (§7).
-- **PR time.** Measured locally only: 53 s per engine for the 128 tests outside the installed-app specs, with 15 failures, on 2026-11-28. Not measured in CI, and `chromium-desktop` and the installed-app projects were not included (Open Questions).
+- **Secrets.** CI uses only `NETLIFY_AUTH_TOKEN` and `NETLIFY_SITE_ID` (repository secrets, added 2026-11-30), present only in the env of the deploy step, never during the build; plus the four staging build values in the GitHub `staging` environment. The Google refresh token lives only in the developer's `.env` (gitignored). Bun loads `.env` into `process.env` for local `bun run` scripts, so local test runs can read it; test code never logs it, and the browser sees only `rt-fake` and a short-lived access token. Details are in Risks & Mitigations.
+- **Production data.** Nothing in this design reaches production except the existing manual production check and the release gate, which only reads a commit status. The phone harness is covered in Risks & Mitigations and §7.
+- **PR time.** Measured locally only: 53 s per engine for the 128 tests outside the installed-app specs, on 2026-11-28, with 2 Chromium and 13 WebKit failures. CI time is not measured yet, nor the time of `chromium-desktop` and the installed-app projects (Open Questions).
 - **Rollback.** Every step is its own PR. Reverting the staging PR restores the branch-push deploy as long as the `staging` branch and its Netlify branch deploy still exist; they are removed only after PR 4's first green run on `main`.
+
+---
 
 ## Risks & Mitigations
 
-| Risk                                                                                                                                      | Mitigation                                                                                                                                                 |
-| :---------------------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The Netlify token can deploy production.                                                                                                  | It sits only in the deploy step's env; the build step has no Netlify credential (§4).                                                                      |
-| A release ships code that failed on staging.                                                                                              | `update-release.yml` refuses to move `release` unless `e2e/staging` is `success` on the release commit's parent (§4).                                      |
-| The release PR is merged while its staging run is still going.                                                                            | The gate fails; after staging turns green, `gh run rerun <run-id>` promotes the release. The tag and GitHub release exist meanwhile. Accepted.             |
-| The release commit changes What's New behavior in production (`__APP_VERSION__`, `src/lib/whatsNew.ts:36-37`), which no staging run sees. | Run the manual production check after each release: `gh workflow run e2e.yml -f environment=production`.                                                   |
-| The `webkit` job is slower in CI than on the Mac and decides how long a PR waits.                                                         | Measured on the first PR 3 run; `--shard` that job if it passes about 3 minutes of test time.                                                              |
-| A Drive API change breaks backups, and no CI job runs real Google.                                                                        | Run `bun run test:e2e:google` before each release. Accepted.                                                                                               |
-| The phone harness touches the production PWA.                                                                                             | Exact-origin page pick, an init script that writes only on the staging origin, origin-scoped storage clearing, and the `adb` forward removed on exit (§7). |
-| The release-note check counts commented-out or on-demand annotations.                                                                     | Accepted blind spots, listed in §2.                                                                                                                        |
+| Risk                                                                                                                                      | Mitigation                                                                                                                                                                                                                                                                                                        |
+| :---------------------------------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The Netlify token can deploy production.                                                                                                  | It sits only in the deploy step's env; the build step has no Netlify credential (§4).                                                                                                                                                                                                                             |
+| A release ships code that failed on staging.                                                                                              | `update-release.yml` refuses to move `release` unless `e2e/staging` is `success` on the release commit's parent (§4).                                                                                                                                                                                             |
+| The release PR is merged while its base commit's staging run is still going.                                                              | The gate finds no status, fails, and production stays put. Recovery: rerun the parent's `update-staging` run if it did not end with `success`, then `gh run rerun` the failed `update-release.yml` run. The author, the only maintainer, merges releases only after staging finishes. Accepted as low-likelihood. |
+| The release commit changes What's New behavior in production (`__APP_VERSION__`, `src/lib/whatsNew.ts:36-37`), which no staging run sees. | Run the manual production check after each release: `gh workflow run e2e.yml -f environment=production`.                                                                                                                                                                                                          |
+| The `webkit` job is slower in CI than on the Mac and decides how long a PR waits.                                                         | Measured on the first PR 3 run; `--shard` that job if it exceeds about 3 minutes of test time.                                                                                                                                                                                                                    |
+| A Drive API change breaks backups, and no CI job runs real Google.                                                                        | Run `bun run test:e2e:google` before each release. Accepted.                                                                                                                                                                                                                                                      |
+| The phone harness touches the production PWA.                                                                                             | Exact-origin page pick, an init script that writes only on the staging origin, origin-scoped storage clearing, and the `adb` forward removed on exit (§7).                                                                                                                                                        |
+| Bun loads every `.env` value, including the Google refresh token and `NETLIFY_AUTH_TOKEN`, into the environment of local test runs.       | Local only. Test code never logs a token, the browser sees only `rt-fake`, and traces stay on the developer's machine (§5). Accepted.                                                                                                                                                                             |
+| The release-note check counts commented-out or on-demand annotations.                                                                     | Accepted blind spots, listed in §2.                                                                                                                                                                                                                                                                               |
 
 ## Additional Resources
 
-- Brainstorm brief and both review rounds: [`concepts_brief.md`](./e2e-journey-catalog-review/concepts_brief.md). Review reports: [`consolidated_review_report.md`](./e2e-journey-catalog-review/consolidated_review_report.md), [`goldfish_review_report.md`](./e2e-journey-catalog-review/goldfish_review_report.md).
+- Brainstorm brief and both review rounds: [`concepts_brief.md`](./e2e-journey-catalog-review/concepts_brief.md). Review reports: [`consolidated_review_report.md`](./e2e-journey-catalog-review/consolidated_review_report.md), [`goldfish_review_report.md`](./e2e-journey-catalog-review/goldfish_review_report.md). Re-audit: [`reaudit_consolidated_report.md`](./e2e-journey-catalog-review/reaudit_consolidated_report.md).
 - PostHog, project 549317, last 90 days to 2026-11-28: device and browser breakdown quoted in Alternatives 7–11.
 - [Playwright locators](https://playwright.dev/docs/locators), [Playwright best practices](https://playwright.dev/docs/best-practices).
 - [Netlify deploy notifications](https://docs.netlify.com/deploy/deploy-notifications/), [Netlify forum: checks only for PR deploys](https://answers.netlify.com/t/netlify-github-checks-are-not-published-for-direct-commits/131255), [Netlify CLI `deploy`](https://cli.netlify.com/commands/deploy/). Saved copies in [`sources/`](./e2e-journey-catalog-review/sources/).
@@ -584,27 +603,27 @@ Every alternative below was decided by the author, during the brainstorm (see [`
 - **Token-refresh network errors** delete saved Drive credentials (`src/lib/driveAuth.ts:157-161`); fix in the app.
 - **Production built and deployed by the same GitHub steps as staging.**
 - **`display_mode` on `app_opened`** in `src/lib/telemetry.ts`, to learn how many users install the PWA.
-- **Sharding** an engine job once it passes about 3 minutes of test time.
+- **Sharding** an engine job once it exceeds about 3 minutes of test time.
 
 ---
 
 ## Detailed Implementation Plan
 
-Seven pull requests, in order. Each PR merges only with the CI matrix green. Paths are relative to the repository root. Test tags and annotations always go in the test's details object: `test("…", { tag: "@desktop", annotation: { type: "release-note", description: "<id>" } }, async …)`; several annotations become an array.
+Seven pull requests, in order. Each PR merges only with PR Checks green (from PR 3, both engine jobs). Paths are relative to the repository root. Test tags and annotations always go in the test's details object: `test("…", { tag: "@desktop", annotation: { type: "release-note", description: "<id>" } }, async …)`; several annotations become an array.
 
 ### PR 0: `chore/e2e-pr-filter-lint-guard`
 
 The branch holds these commits; push it, then open the PR:
 
-- e2e tooling: `a14b6e3` (PR filter), `bf080ae` (lint guard), `49137da` (Chrome spec removed, Safari spec renamed to WebKit);
-- design: `717c91f` (brief), `b4ed0ce` (this design and its working draft), plus the commit carrying the review reports and these resolutions;
+- e2e tooling: `a14b6e3` (PR filter), `bf080ae` (lint guard), `49137da` (Chrome spec removed, Safari spec renamed to WebKit), `f18b8fb` (README testing section, item 1);
+- design: `717c91f` (brief), `b4ed0ce` (this design and its working draft), `549a253` (first review reports and fixes), `7740839` (review decisions), `1aaec4b` (re-audit reports), plus the commit that applies the re-audit resolutions;
 - `a7ae909` (EGM artifact path in `AGENTS.md`);
 - receipt-photo fix and backup test and docs: `187b7d4`, `e7c7d44`, `d21ec6b`.
 
 #### 1. `README.md` (Modify)
 
 - **Type / Scope**: Documentation.
-- **Proposed Changes**: The Testing section still names the deleted Chrome project. Change the install line to `bunx playwright install --with-deps chromium webkit`, and the `test:e2e` comment to "chromium-desktop + Brave/WebKit installed-PWA journeys".
+- **Proposed Changes**: Done in `f18b8fb`: the install line is `bunx playwright install --with-deps chromium webkit`, and the `test:e2e` comment reads "chromium-desktop + Brave/WebKit installed-PWA journeys". Nothing left to change.
 
 ### PR 1: evidence and deletions
 
@@ -644,9 +663,9 @@ The branch holds these commits; push it, then open the PR:
 
 - **Type / Scope**: Vitest unit test (runs in `vp test`; `vite.config.ts` includes `src/**/*.test.ts`).
 - **Proposed Changes**:
-  - Imports `describe`, `it` and `expect` from `vite-plus/test` (the lint rule `vite-plus/prefer-vite-plus-imports` is an error), `RELEASE_NOTES` from `./releaseNotes`, and `UNTESTED_RELEASE_NOTES` from `../../tests/e2e/untested-release-notes`. File reading follows `src/lib/backup.test.ts` (`readFileSync`).
-  - Lists `join(import.meta.dirname, "../../tests/e2e")` with `readdirSync`, keeps names ending in `.spec.ts`, reads each, and collects ids with `/type:\s*"release-note",\s*description:\s*"([^"]+)"/g`.
-  - Three tests, each failing with the offending ids in the message:
+  - Imports `describe`, `it` and `expect` from `vite-plus/test` (the lint rule `vite-plus/prefer-vite-plus-imports` is an error), `RELEASE_NOTES` from `./releaseNotes`, and `UNTESTED_RELEASE_NOTES` from `../../tests/e2e/untested-release-notes`.
+  - Lists `"tests/e2e"` with `readdirSync`, relative to the working directory (the repository root under `vp test`), the way `src/lib/backup.test.ts` reads `"tests/fixtures/backup-v1.extrack"` with `readFileSync`. Keeps names ending in `.spec.ts`, reads each, and collects ids with `/type:\s*"release-note",\s*description:\s*"([^"]+)"/g`.
+  - Three tests, which check Goal 2's two rules, each failing with the offending ids in the message:
     1. every `RELEASE_NOTES` id is annotated or untested;
     2. every annotated or untested id exists in `RELEASE_NOTES`;
     3. no id is both annotated and untested.
@@ -654,7 +673,11 @@ The branch holds these commits; push it, then open the PR:
 #### 8. Existing spec files (Modify): annotations and titles
 
 - **Type / Scope**: E2E tests.
-- **Proposed Changes**: Add the annotation to the named test and rename it in the same edit. No other changes to those tests. Rows marked "untested" go only into item 6; rows marked "fixme" only into item 9.
+- **Proposed Changes**: Add the annotation to the named test and rename it in the same edit. No other changes to those tests. Status values:
+  - **test**: annotate the existing test named in the row;
+  - **fixme**: no test yet; item 9 adds a `test.fixme` placeholder with the annotation;
+  - **test + fixme**: annotate the existing test here, and item 9 adds a placeholder for the part it doesn't cover; the note counts as annotated;
+  - **untested**: no annotation; the id goes only into item 6.
 
   | Release-note id                 | Status       | Spec                          | Current title                                                            | New title                                                               |
   | :------------------------------ | :----------- | :---------------------------- | :----------------------------------------------------------------------- | :---------------------------------------------------------------------- |
@@ -702,7 +725,7 @@ The branch holds these commits; push it, then open the PR:
   - `tests/e2e/backup-reminder.spec.ts`: `1.5.0-backup-reminders` "user can get a weekly backup reminder" and "user can get a monthly backup reminder".
   - `tests/e2e/transaction-filters.spec.ts`: `1.9.1-transactions-back` "user can go back from an expense and keep their search".
 
-  Rule for gaps found later: behavior a user can trigger gets a `fixme`; speed, layout-only and hardware-only notes go into item 6.
+  Rule for gaps found later: behavior a user can trigger gets a `fixme`; speed, layout-only, hardware-only and superseded notes (a later note replaced the behavior) go into item 6.
 
 #### 10. `AGENTS.md` (Modify)
 
@@ -711,48 +734,52 @@ The branch holds these commits; push it, then open the PR:
 
 ### PR 3: phone size on both engines
 
-Each failure measured on 2026-11-28 is fixed in this PR. Causes were found by reproducing each one locally with traces on 2026-12-02 and confirming each fix in a throwaway copy.
+The 15 failures measured on 2026-11-28 (2 Chromium, 13 WebKit) are fixed in this PR; §3 maps each to its item. Causes were found by reproducing each one locally with traces on 2026-12-02 and confirming each fix in a throwaway copy. Results below read "passes of runs, per engine". The repeat and worker settings of those runs were not recorded, so before PR 3 merges, each spec changed by items 12–17 is rerun with this command, and the passes of runs per engine go into the PR description:
+
+```sh
+vp exec playwright test <spec files> --project chromium-mobile --project webkit-mobile --repeat-each 16 --workers 4
+```
 
 #### 11. `playwright.config.ts` (Modify)
 
 - **Type / Scope**: Test configuration.
-- **Proposed Changes**: Replace `projects` with the five always-on projects of the Technical Plan §3 table, with `PROJECT_SPECS` as a constant: `chromium-mobile` (`devices["Pixel 5"]`), `webkit-mobile` (`devices["iPhone 14"]`), `chromium-desktop` (`devices["Desktop Chrome"]`), `brave-mobile-pwa`, `webkit-mobile-pwa`, each with exactly the `testIgnore`/`testMatch`/`grep`/`grepInvert` given there.
+- **Proposed Changes**: Replace `projects` with the five always-on projects of the §3 table, with `PROJECT_SPECS` as a constant: `chromium-mobile` (`devices["Pixel 5"]`), `webkit-mobile` (`devices["iPhone 14"]`), `chromium-desktop` (`devices["Desktop Chrome"]`), `brave-mobile-pwa`, `webkit-mobile-pwa`, each with exactly the `testIgnore`/`testMatch`/`grep`/`grepInvert` given there.
 
 #### 12. `tests/support/app.ts` and `tests/e2e/data-loss.spec.ts` (Modify)
 
 - **Type / Scope**: Test support. Fixes 9 WebKit failures (`seedExpenses: no category named …` in `data-management` and `drive-oauth`).
-- **Cause**: `gotoApp` never polls. Its `page.waitForFunction` predicate returns a Promise, which Playwright treats as truthy on the first check, so the wait ends at once even when the check resolved `false`. `{ timeout: 15_000 }` is passed in the `arg` position and ignored. WebKit commits the default categories later than Chromium, so `seedExpenses` reads an empty table. Reproduced 28 times in 144 WebKit runs under load; 0 in 144 on Chromium.
-- **Proposed Changes**: Export `waitForDefaultCategories(page)` from `tests/support/app.ts`. It runs `expect.poll(() => page.evaluate(<the existing IndexedDB category-count check>), { timeout: 15_000 }).toBe(true)` (`expect` from `@playwright/test`), with `onupgradeneeded` aborting the open so the check never creates an empty database. `gotoApp` calls it after `page.goto`; `tests/e2e/data-loss.spec.ts:48-68` replaces its copy of the same pattern with the helper. Confirmed: 0 seeding failures in 144 stressed WebKit runs.
+- **Cause**: `gotoApp` never polls. Its `page.waitForFunction` predicate returns a Promise, which Playwright treats as truthy on the first check, so the wait ends at once even when the check resolved `false`. `{ timeout: 15_000 }` is passed in the `arg` position and ignored. WebKit commits the default categories later than Chromium, so `seedExpenses` reads an empty table. Seeding failed in 28 of 144 WebKit runs and 0 of 144 Chromium runs (repeat and worker settings not recorded).
+- **Proposed Changes**: Export `waitForDefaultCategories(page)` from `tests/support/app.ts`. It runs `expect.poll(() => page.evaluate(<the existing IndexedDB category-count check>), { timeout: 15_000 }).toBe(true)` (`expect` from `@playwright/test`), with `onupgradeneeded` aborting the open so the check never creates an empty database. `gotoApp` calls it after `page.goto`; `tests/e2e/data-loss.spec.ts:48-68` replaces its copy of the same pattern with the helper. Confirmed: 144 of 144 WebKit runs seeded (settings not recorded; rerun with the command above).
 
 #### 13. `tests/e2e/home.spec.ts` (Modify)
 
-- **Type / Scope**: E2E tests.
+- **Type / Scope**: E2E tests. Fixes 1 Chromium and 1 WebKit failure: the sidebar-only test fails at phone size.
 - **Proposed Changes**: Tag "sidebar Add Expense navigates to /add and no FAB exists" `@desktop`. Add an untagged "user can add an expense from the floating button" (button labeled "Add expense" visible; tap opens `/add`), which runs in `chromium-mobile` and `webkit-mobile`. Add a `@desktop` "user can reach every section from the sidebar" (Home, Categories, Analysis, Settings).
 
 #### 14. `src/components/bulk-add/BulkFooter.tsx` (Modify)
 
-- **Type / Scope**: App fix. Fixes the Chromium Pixel 5 timeout in "user can add two days of expenses on one screen and save them together".
-- **Cause**: the sticky "Save all" bar is `z-60` (line 34), above every portalled overlay (`z-50`, `src/components/ui/popover.tsx:20`). On a Pixel 5-sized screen the second day's date popover opens under it, and Playwright reports the bar intercepting the tap on "Yesterday". Real users on that screen size can't tap it either.
-- **Proposed Changes**: Change `z-60` to `z-40`, the bottom navigation's level (`src/index.css:216`). Release note in item 20, annotated on this test. Confirmed: 8 of 8 passes on both engines; `bulk-add.spec.ts` 22 of 22.
+- **Type / Scope**: App fix. Fixes 1 Chromium failure: the Pixel 5 timeout in "user can add two days of expenses on one screen and save them together".
+- **Cause**: the sticky "Save all" bar is `z-60` (line 34), above every portalled overlay (`z-50`, `src/components/ui/popover.tsx:20`). On a Pixel 5-sized screen the second day's date popover opens under it, and Playwright reports the bar intercepting the tap on "Yesterday". Real users on that screen size can't tap it either [INFERENCE: not checked on a phone].
+- **Proposed Changes**: Change `z-60` to `z-40`, the bottom navigation's level (`src/index.css:216`). Release note in item 20, annotated on this test. Confirmed: this test 8 of 8 on each engine; `bulk-add.spec.ts` 11 of 11 tests on each engine.
 
 #### 15. `src/components/expenses/ExpenseFormFields.tsx` and `tests/e2e/expense-crud.spec.ts` (Modify)
 
-- **Type / Scope**: App fix. Fixes "a cleared time is rejected" on WebKit.
+- **Type / Scope**: App fix. Fixes 1 WebKit failure: "a cleared time is rejected".
 - **Cause**: the expense `<form>` (line 46) has no `noValidate`. In WebKit, a cleared `type="time"` input makes the browser's own validation block the submit, so react-hook-form never runs and the app's "Pick a time" message never appears.
-- **Proposed Changes**: Add `noValidate` to that `<form>`; nothing relies on native validation. Rename the test to "user can't save an expense without a time" and annotate it with the item 20 note. Confirmed passing on both engines.
+- **Proposed Changes**: Add `noValidate` to that `<form>`; nothing relies on native validation [INFERENCE: every message on the form comes from react-hook-form]. Rename the test to "user can't save an expense without a time" and annotate it with the item 20 note. Confirmed: passed on each engine (run count not recorded).
 
 #### 16. `tests/e2e/pwa.spec.ts` and `tests/e2e/drive-oauth.spec.ts` (Modify)
 
-- **Type / Scope**: E2E tests; Playwright WebKit driver limitations.
-- **Proposed Changes**:
-  - Tag "offline reload still renders the shell via the Workbox precache" `@webkit-skip`, with the comment "Playwright WebKit: reload while offline throws 'WebKit encountered an internal error' (see tests/support/installed-pwa.ts)".
-  - Tag "user can connect Google Drive, back up to it, and unlink it" `@webkit-skip`, with the comment "Playwright WebKit drops Blob parts from intercepted postData, so the upload can't be captured". Cause: `mock-drive.ts:75-81` reads `postData()`, which WebKit returns with empty Blob parts.
+- **Type / Scope**: E2E tests; Playwright WebKit driver limitations. Fixes 1 WebKit failure (offline reload). The Drive test is one of item 12's nine and fails on the second limitation once it can seed [INFERENCE].
+- **Proposed Changes**: As the first line of each test body, add a skip that uses the test's `browserName` fixture, so the reason shows in the report:
+  - "offline reload still renders the shell via the Workbox precache": `test.skip(browserName === "webkit", "Playwright WebKit: reload while offline throws 'WebKit encountered an internal error' (see tests/support/installed-pwa.ts)")`.
+  - "user can connect Google Drive, back up to it, and unlink it": `test.skip(browserName === "webkit", "Playwright WebKit: intercepted postData drops Blob parts, so the upload can't be captured")`. Cause: `mock-drive.ts:75-81` reads `postData()`, which WebKit returns with empty Blob parts.
 
 #### 17. `tests/e2e/receipt-photo.spec.ts` (Modify)
 
-- **Type / Scope**: E2E test.
-- **Cause**: "Photo that fits only at the floor is stored at 1200 px" draws colour noise sized for Chromium's JPEG encoder. WebKit's files are about 1.9 times larger, so all three resize steps go over the cap and the app correctly rejects the photo.
-- **Proposed Changes**: Add a `"gray-noise"` kind to `drawImage` (copy the R channel into G and B). Use `drawImage(page, "gray-noise", 3000, 1800, "image/png")` in this test and replace its "Measured" comment with: Chromium 714K / 585K / 319K, WebKit 1,123K / 886K / 489K; only the 1200 px step fits the 524,288-byte cap on both engines. Keep colour `"noise"` in "Photo over the cap at the floor is rejected". The 1200 px step is the last of the three resize steps in `src/lib/receiptPhoto.ts`. Confirmed: 24 of 24 passes on both engines.
+- **Type / Scope**: E2E test. Fixes 1 WebKit failure.
+- **Cause**: "Photo that fits only at the floor is stored at 1200 px" draws colour noise sized for Chromium's JPEG encoder. WebKit encodes the same image to larger files (about 1.5 times larger in the gray-noise sizes below), so all three resize steps go over the cap and the app correctly rejects the photo.
+- **Proposed Changes**: Add a `"gray-noise"` kind to `drawImage` (copy the R channel into G and B). Use `drawImage(page, "gray-noise", 3000, 1800, "image/png")` in this test. Replace its "Measured" comment with the three step sizes per engine in KiB, measured with this change. The 2026-12-02 sizes, in a "K" unit not recorded as 1,000 or 1,024 bytes, were Chromium 714 / 585 / 319 and WebKit 1,123 / 886 / 489; read either way, only the 1200 px step fits the 512 KiB (524,288-byte) cap, `MAX_ATTACHMENT_BYTES`, on both engines. Keep colour `"noise"` in "Photo over the cap at the floor is rejected". The 1200 px step is the last of the three resize steps in `src/lib/receiptPhoto.ts`. Confirmed: 24 of 24 runs across both engines (per-engine split not recorded).
 
 #### 18. `.github/actions/e2e-setup/action.yml` (Modify)
 
@@ -762,12 +789,29 @@ Each failure measured on 2026-11-28 is fixed in this PR. Causes were found by re
 #### 19. `.github/workflows/e2e.yml` (Modify)
 
 - **Type / Scope**: CI workflow.
-- **Proposed Changes**: The `local` job gets `strategy: { fail-fast: false, matrix: { include: [ { engine: chromium, projects: "--project chromium-mobile --project chromium-desktop --project brave-mobile-pwa", browsers: chromium, isBraveNeeded: "true" }, { engine: webkit, projects: "--project webkit-mobile --project webkit-mobile-pwa", browsers: webkit, isBraveNeeded: "false" } ] } }`. It passes `browsers` and `isBraveNeeded` to `e2e-setup`, runs `vp exec playwright test ${{ matrix.projects }}`, and uploads `playwright-report-local-${{ matrix.engine }}`.
+- **Proposed Changes**: The `local` job gets this strategy:
+
+  ```yaml
+  strategy:
+    fail-fast: false
+    matrix:
+      include:
+        - engine: chromium
+          projects: --project chromium-mobile --project chromium-desktop --project brave-mobile-pwa
+          browsers: chromium
+          isBraveNeeded: "true"
+        - engine: webkit
+          projects: --project webkit-mobile --project webkit-mobile-pwa
+          browsers: webkit
+          isBraveNeeded: "false"
+  ```
+
+  It passes `browsers` and `isBraveNeeded` to `e2e-setup`, runs `vp exec playwright test ${{ matrix.projects }}`, and uploads `playwright-report-local-${{ matrix.engine }}`.
 
 #### 20. `src/content/releaseNotes.ts` (Modify)
 
 - **Type / Scope**: Release notes (required by `AGENTS.md` for the two app fixes).
-- **Proposed Changes**: Add, after the existing `1.10.0` entries, two entries with `version: "1.10.0"`, `type: "fixed"` and the authoring date:
+- **Proposed Changes**: Add, after the existing `1.10.0` entries, two entries for the next unreleased version (1.10.0 while `package.json` is 1.9.1; if 1.10.0 has shipped before PR 3 merges, use the next version in the ids and `version`), with `type: "fixed"` and the date of the PR 3 commit:
   - `1.10.0-add-many-small-phones`: title "Date picker works in Add many on small phones"; body "On smaller phones the Save all bar no longer covers the date picker when you add expenses for several days."
   - `1.10.0-missing-time-message`: title "Clear message when an expense has no time"; body "If you clear an expense's time, ExTrack now asks you to pick one instead of the Save button doing nothing."
 
@@ -776,7 +820,7 @@ Each failure measured on 2026-11-28 is fixed in this PR. Causes were found by re
 #### 21. `README.md` (Modify)
 
 - **Type / Scope**: Documentation.
-- **Proposed Changes**: The project table from Technical Plan §3, and when `@desktop` and `@webkit-skip` are allowed.
+- **Proposed Changes**: The project table from §3, and the `@desktop` definition from §3.
 
 ### PR 4: staging deploy from GitHub, status and release gate
 
@@ -786,69 +830,131 @@ Each failure measured on 2026-11-28 is fixed in this PR. Causes were found by re
 
 - **Type / Scope**: CI workflow.
 - **Proposed Changes**:
-  - Trigger condition `github.event_name == 'workflow_dispatch' || !startsWith(github.event.head_commit.message, 'chore(main): release')`; `concurrency: { group: update-staging-${{ github.ref }}, cancel-in-progress: true }`; workflow `permissions: { contents: read }`; delete the "workaround" header comment.
-  - Job `deploy` (`environment: staging`, `permissions: { contents: read, statuses: write }`, output `deploy_url`):
+  - Workflow: `permissions: { contents: read }`; no `concurrency` block; delete the "workaround" header comment.
+  - Job `deploy`: `runs-on: ubuntu-latest`, `timeout-minutes: 10`, `environment: staging`, `permissions: { contents: read }`, output `base_url`, and this condition, which replaces the `feat`/`fix` one:
+
+    ```yaml
+    if: github.event_name == 'workflow_dispatch' || !startsWith(github.event.head_commit.message, 'chore(main): release')
+    ```
+
+    Steps:
     1. checkout; `voidzero-dev/setup-vp` as in `pr-checks.yml`;
-    2. if `github.event_name == 'push'`: post `e2e/staging` = `pending`, description "deploying", with `gh api repos/${{ github.repository }}/statuses/${{ github.sha }} -f state=pending -f context=e2e/staging -f description=deploying -f target_url=${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}` and `env: { GH_TOKEN: ${{ secrets.GITHUB_TOKEN }} }`;
-    3. `bun run build`, with `env` set from `vars.VITE_ENV`, `vars.VITE_GOOGLE_CLOUD_DRIVE_OAUTH2_CLIENT_ID`, `vars.VITE_POSTHOG_KEY` and `secrets.VITE_GOOGLE_CLOUD_DRIVE_OAUTH2_CLIENT_SECRET`, and no Netlify variable;
-    4. `npx -y netlify-cli@27.20.1 deploy --no-build --dir dist --alias stage --json --message "$GITHUB_SHA" > deploy.json`, with `env: { NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}, NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }} }` on this step only; then `jq 'keys' deploy.json` (prints the field names for the first run) and `echo "deploy_url=$(jq -r .deploy_url deploy.json)" >> "$GITHUB_OUTPUT"`.
-  - Job `e2e`: `needs: deploy`, `uses: ./.github/workflows/e2e.yml`, `with: { environment: staging, base_url: ${{ needs.deploy.outputs.deploy_url }} }`.
-  - Job `report`: `needs: [deploy, e2e]`, `if: always() && github.event_name == 'push'`, `runs-on: ubuntu-slim`, `permissions: { statuses: write }`, `env: { GH_TOKEN: ${{ secrets.GITHUB_TOKEN }} }`. One step computes `state` and `description`, then posts them with the same `gh api` call as step 2:
-    - `needs.deploy.result == 'cancelled' || needs.e2e.result == 'cancelled'` → `error`, "superseded by a newer commit";
-    - `needs.deploy.result != 'success'` → `error`, "staging deploy failed";
-    - `needs.e2e.result != 'success'` → `failure`, "staging tests failed";
-    - otherwise → `success`, "staging tests passed".
+    2. `bun run build`, with `env` set from `vars.VITE_ENV`, `vars.VITE_GOOGLE_CLOUD_DRIVE_OAUTH2_CLIENT_ID`, `vars.VITE_POSTHOG_KEY` and `secrets.VITE_GOOGLE_CLOUD_DRIVE_OAUTH2_CLIENT_SECRET`, and no Netlify variable;
+    3. deploy, with `env: { NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}, NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }} }` on this step only. `jq -re` fails the step if `deploy_id` is missing, and the assignment makes that failure stop the step:
+
+       ```sh
+       npx -y netlify-cli@27.20.1 deploy --no-build --dir dist --alias stage --json --message "$GITHUB_SHA" > deploy.json
+       DEPLOY_ID=$(jq -re .deploy_id deploy.json)
+       echo "base_url=https://${DEPLOY_ID}--gamma-expense-tracker.netlify.app" >> "$GITHUB_OUTPUT"
+       ```
+
+  - Job `e2e`: `needs: deploy`, `uses: ./.github/workflows/e2e.yml`, `with: { environment: staging, base_url: ${{ needs.deploy.outputs.base_url }} }`.
+  - Job `report`: `needs: [deploy, e2e]`, `runs-on: ubuntu-slim`, `permissions: { statuses: write }`, `env: { GH_TOKEN: ${{ secrets.GITHUB_TOKEN }} }`, and this condition, so manual dispatches and release-commit runs (which skip `deploy`) post nothing:
+
+    ```yaml
+    if: always() && github.event_name == 'push' && needs.deploy.result != 'skipped'
+    ```
+
+    One step sets `STATE` and `DESCRIPTION` from the first matching rule:
+    1. `needs.deploy.result == 'cancelled' || needs.e2e.result == 'cancelled'` → `error`, "run cancelled";
+    2. `needs.deploy.result != 'success'` → `error`, "staging deploy failed";
+    3. `needs.e2e.result != 'success'` → `failure`, "staging tests failed";
+    4. otherwise → `success`, "staging tests passed".
+
+    It then posts them:
+
+    ```sh
+    gh api "repos/${{ github.repository }}/statuses/${{ github.sha }}" \
+      -f state="$STATE" -f context=e2e/staging -f description="$DESCRIPTION" \
+      -f target_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+    ```
 
 #### 23. `.github/workflows/e2e.yml` (Modify)
 
 - **Type / Scope**: CI workflow.
-- **Proposed Changes**: Input `base_url` (string, optional) for both `workflow_dispatch` and `workflow_call`. Split today's `deployed` job into `production` (`if: inputs.environment == 'production'`, unchanged `--grep @smoke`) and `staging-suite` (`if: inputs.environment == 'staging'`, same engine matrix and `e2e-setup` inputs as `local`, `E2E_ENV=staging`, `E2E_BASE_URL: ${{ inputs.base_url }}`, runs the same projects as `local`, uploads `playwright-report-staging-${{ matrix.engine }}`). No job in `e2e.yml` posts a status or asks for `statuses: write`.
+- **Proposed Changes**: Add input `base_url` (string, optional) to both `workflow_dispatch` and `workflow_call`. The `local` matrix job (item 19) also runs staging; replace its `if` and `env` with:
+
+  ```yaml
+  if: inputs.environment != 'production'
+  env:
+    E2E_ENV: ${{ inputs.environment }}
+    E2E_BASE_URL: ${{ inputs.base_url }}
+  ```
+
+  and upload `playwright-report-${{ inputs.environment }}-${{ matrix.engine }}`. PR runs pass no `base_url`, so they get `E2E_BASE_URL=""` and rely on item 25's `||`; both ship in this PR. Rename today's `deployed` job to `production`, with `if: inputs.environment == 'production'` and its `--grep @smoke` unchanged. No job in `e2e.yml` posts a status or asks for `statuses: write`.
 
 #### 24. `.github/workflows/update-release.yml` (Modify)
 
 - **Type / Scope**: CI workflow (release gate).
-- **Proposed Changes**: Add `statuses: read` to `permissions`. In `deploy_releases`, before "Point release branch at tag", add a step with `env: { GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}, TAG: ${{ github.ref_name }} }` that runs `PARENT=$(git rev-parse "tags/$TAG^")`, then `STATE=$(gh api "repos/${{ github.repository }}/commits/$PARENT/status" --jq '[.statuses[] | select(.context == "e2e/staging")][0].state // "missing"')`; if `STATE` is not `success`, it prints `::error::staging tests did not pass for $PARENT (e2e/staging: $STATE); production not updated` and exits 1. Replace the header comment with one that names the gate.
+- **Proposed Changes**: Add `statuses: read` to `permissions`. In `deploy_releases`, before "Point release branch at tag", add a step with `env: { GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}, TAG: ${{ github.ref_name }} }` that runs:
+
+  ```sh
+  PARENT=$(git rev-parse "tags/$TAG^")
+  STATE=$(gh api "repos/${{ github.repository }}/commits/$PARENT/status" \
+    --jq '[.statuses[] | select(.context == "e2e/staging")][0].state // "missing"')
+  echo "e2e/staging on $PARENT: $STATE"
+  if [ "$STATE" != success ]; then
+    echo "::error::staging tests did not pass for $PARENT (e2e/staging: $STATE); production not updated"
+    exit 1
+  fi
+  ```
+
+  Replace the header comment with one that names the gate.
 
 #### 25. `tests/support/env.ts` (Modify)
 
 - **Type / Scope**: Test support.
-- **Proposed Changes**: `staging: "https://stage--gamma-expense-tracker.netlify.app"`.
+- **Proposed Changes**: Set `staging: "https://stage--gamma-expense-tracker.netlify.app"`, and change `??` to `||` on line 14, so an empty `E2E_BASE_URL` (every PR run, or a manual dispatch with no `base_url`) falls back to the `E2E_ENV` URL:
+
+  ```ts
+  export const BASE_URL = process.env.E2E_BASE_URL || ENVS[E2E_ENV];
+  ```
 
 #### 26. `tests/e2e/drive-oauth.spec.ts` (Modify)
 
 - **Type / Scope**: E2E test.
-- **Proposed Changes**: In the `@smoke` test "auth URL construction", add `expect(url.searchParams.get("client_id")).toBeTruthy()`, so a staging build without an OAuth client ID fails `e2e/staging`.
+- **Proposed Changes**: In the `@smoke` test "auth URL construction", add `if (isDeployed) expect(url.searchParams.get("client_id")).toBeTruthy();` (`isDeployed` is already imported). CI builds for PRs have no OAuth client ID, so the check runs only against deployed sites, where a staging build without a client ID fails `e2e/staging`.
 
 #### 27. Specs that fail against staging (Modify)
 
 - **Type / Scope**: E2E tests.
-- **Proposed Changes**: Before PR 4 merges, run `gh workflow run update-staging.yml --ref <pr4-branch>` (manual dispatch posts no status). Each test that fails there gets either a fix (if it depends on the local preview server by accident) or `test.skip(isDeployed, "<reason>")` (if it needs mocks that only make sense locally), the pattern `drive-oauth.spec.ts:51` uses, in PR 4 itself. Listed in the PR description.
+- **Proposed Changes**: Before PR 4 merges:
+  1. Dispatch the staging workflow on the PR 4 branch. A manual dispatch posts no status.
 
-#### 28. `README.md` (Modify)
+     ```sh
+     gh workflow run update-staging.yml --ref <pr4-branch>
+     ```
 
-- **Type / Scope**: Documentation.
-- **Proposed Changes**: Replace "Testing a branch on staging" (it describes the force-push) with `gh workflow run update-staging.yml --ref <branch>`, which builds and deploys that branch and runs the suite without posting a status. State the new staging URL, the GitHub `staging` environment and its four values, the four `e2e/staging` states, the release gate and how to rerun it (`gh run rerun <run-id>`), and the production check after each release.
+  2. For each test that fails there: fix it if it depends on the local preview server by accident; if it needs mocks that only make sense locally, add `test.skip(isDeployed, "<reason>")`, as `drive-oauth.spec.ts:51` does.
+  3. Repeat until the dispatch is green. The log shows the per-deploy URL it tested (Open Questions). List each changed test in the PR description.
+
+#### 28. `README.md` and `package.json` (Modify)
+
+- **Type / Scope**: Documentation and scripts.
+- **Proposed Changes**:
+  - `README.md`: replace "Testing a branch on staging" (it describes the force-push) with `gh workflow run update-staging.yml --ref <branch>`, which builds and deploys that branch and runs the suite against its own deploy URL without posting a status. Add the sentence "`stage--` holds whichever deploy finished last; CI never tests it." State the new staging URL, the GitHub `staging` environment and its four values, the four `e2e/staging` states, and the release gate with its recovery: rerun the parent's `update-staging` run if it did not end with `success`, then `gh run rerun <run-id>` on the failed `update-release.yml` run (`gh run list --workflow <file>` gives the ids). State the production check after each release: `gh workflow run e2e.yml -f environment=production`. Change the `test:e2e:staging` comment (`README.md:122`) to "full suite against the stage-- alias".
+  - `package.json:25`: `"test:e2e:staging": "E2E_ENV=staging playwright test"`.
 
 **Manual steps after PR 4 is green on its first `main` run, in this order:** turn off Netlify branch deploys for `staging`; `git push origin --delete staging`; reinstall the staging PWA on the phone from `https://stage--gamma-expense-tracker.netlify.app`.
 
 ### PR 5: real Google (local only)
 
-**Manual step before running it:** create the refresh token as described in item 33 and add `E2E_GOOGLE_REFRESH_TOKEN` to `.env`.
+**Manual steps before running it:** check the OAuth consent screen's publishing status, then create the refresh token, both as described in item 33, and add `E2E_GOOGLE_REFRESH_TOKEN` to `.env`.
 
 #### 29. `tests/support/real-google.ts` (Create)
 
 - **Type / Scope**: Test support (Node).
-- **Proposed Changes**: Reads `E2E_GOOGLE_REFRESH_TOKEN`, `VITE_GOOGLE_CLOUD_DRIVE_OAUTH2_CLIENT_ID` and `VITE_GOOGLE_CLOUD_DRIVE_OAUTH2_CLIENT_SECRET` from `util.parseEnv(readFileSync(".env", "utf8"))` (Node 24, no dependency), taking only those three keys and leaving `process.env` untouched. A missing key throws "set <KEY> in .env". Exports `getAccessToken(): Promise<string>`, `installRealGoogle(page: Page): Promise<void>` and `downloadNewestBackup(): Promise<Buffer>`, behaving as in Technical Plan §5. No logging of any token. No delete helper.
+- **Proposed Changes**: Reads `E2E_GOOGLE_REFRESH_TOKEN`, `VITE_GOOGLE_CLOUD_DRIVE_OAUTH2_CLIENT_ID` and `VITE_GOOGLE_CLOUD_DRIVE_OAUTH2_CLIENT_SECRET` from `process.env`, where Bun puts the `.env` values for `bun run` scripts. A missing key throws "set <KEY> in .env". Exports `getAccessToken(): Promise<string>` (a new token on every call, no cache), `installRealGoogle(page: Page): Promise<void>` and `downloadNewestBackup(): Promise<Buffer>`, behaving as in §5. No logging of any token. No delete helper.
 
 #### 30. `tests/e2e/drive-backup-real.spec.ts` (Create)
 
 - **Type / Scope**: E2E test, annotation `1.5.0-drive-backup`, selected by the `google-real` project by file name.
-- **Proposed Changes**: "user can back up to Google Drive and restore the file on a new device", the eight steps in Technical Plan §5. Uses `tests/support/fixtures.ts`'s `test`; the second context is created with `browser.newContext({ ...devices["Pixel 5"] })` plus `installHarness`.
+- **Proposed Changes**: "user can back up to Google Drive and restore the file on a new device", the eight steps in §5. Uses the `test` from `tests/support/fixtures.ts`; the second context is created with `browser.newContext({ ...devices["Pixel 5"] })` plus `installHarness`.
 
 #### 31. `playwright.config.ts` (Modify)
 
 - **Type / Scope**: Test configuration.
-- **Proposed Changes**: Append the `google-real` project from the Technical Plan §3 table (`devices["Pixel 5"]`, `testMatch: /drive-backup-real\.spec\.ts/`, `workers: 1`) only when `E2E_GOOGLE_REAL` is set. No `.env` loading in the config.
+- **Proposed Changes**: Append the `google-real` project from the §3 table (`devices["Pixel 5"]`, `testMatch: /drive-backup-real\.spec\.ts/`, `workers: 1`) only when `E2E_GOOGLE_REAL` is set. No `.env` loading in the config.
 
 #### 32. `package.json` (Modify)
 
@@ -858,7 +964,11 @@ Each failure measured on 2026-11-28 is fixed in this PR. Causes were found by re
 #### 33. `README.md` (Modify)
 
 - **Type / Scope**: Documentation.
-- **Proposed Changes**: How to create the refresh token without new tooling: run `bun run dev`, connect Drive with the test account on `http://localhost:3000`, copy `refreshToken` from DevTools → Application → IndexedDB → `expense-tracker-drive` → `credentials` → `creds`, then clear that site's data (never click Unlink, which revokes the token). Put it in `.env` as `E2E_GOOGLE_REFRESH_TOKEN`. Run `bun run test:e2e:google` before each release. Note the manual pre-release check of Google's consent screen and a real revoke with a second, personal account.
+- **Proposed Changes**:
+  - **Publishing status.** Before PR 5, open Google Cloud Console → APIs & Services → OAuth consent screen for the client in `.env` and write its publishing status here. In "Testing" status Google expires refresh tokens after 7 days, so the journey then fails weekly with "stored refresh token revoked or expired: create a new one"; make a new token with the steps below.
+  - **Making a refresh token**, without new tooling: run `bun run dev`, connect Drive with the test account on `http://localhost:3000`, copy `refreshToken` from DevTools → Application → IndexedDB → `expense-tracker-drive` → `credentials` → `creds`, then clear that site's data (never click Unlink, which revokes the token). Put it in `.env` as `E2E_GOOGLE_REFRESH_TOKEN`.
+  - Run `bun run test:e2e:google` before each release.
+  - **Manual pre-release check** with a second, personal Google account on staging: connect Drive and check that Google's consent screen names ExTrack and asks only for access to files the app creates; then click Unlink and check that ExTrack is gone from the account's third-party connections (Google Account → Security).
 
 ### PR 6: phone
 
@@ -871,27 +981,27 @@ Each failure measured on 2026-11-28 is fixed in this PR. Causes were found by re
 
 - **Type / Scope**: Test support.
 - **Proposed Changes**: `export const STAGING_ORIGIN = "https://stage--gamma-expense-tracker.netlify.app"`. Exports `test` (extended from `@playwright/test`) and `expect`. A worker-scoped `devicePage` fixture:
-  1. `chromium.connectOverCDP(process.env.E2E_DEVICE_CDP_URL ?? "http://127.0.0.1:9222")`;
+  1. `chromium.connectOverCDP("http://127.0.0.1:9222")`, the port item 39 forwards;
   2. picks the page from `browser.contexts().flatMap(c => c.pages())` where `new URL(page.url()).origin === STAGING_ORIGIN`, or throws `new Error("Open the ExTrack PWA installed from https://stage--gamma-expense-tracker.netlify.app on the phone, then rerun.")`;
   3. `installHarness(page, STAGING_ORIGIN)` once;
-  4. before each test (test-scoped auto fixture): CDP `Storage.clearDataForOrigin({ origin: STAGING_ORIGIN, storageTypes: "indexeddb,local_storage" })`, then `page.goto(STAGING_ORIGIN + "/")`;
+  4. before each test (test-scoped auto fixture): `const cdp = await devicePage.context().newCDPSession(devicePage)`, then `cdp.send("Storage.clearDataForOrigin", { origin: STAGING_ORIGIN, storageTypes: "indexeddb,local_storage" })`, then `devicePage.goto(STAGING_ORIGIN + "/")`;
   5. after each test: `testInfo.attach("screenshot", { body: await page.screenshot(), contentType: "image/png" })`;
   6. never closes the browser, context or page.
 
 #### 36. `tests/e2e/pwa-device.spec.ts` (Create)
 
 - **Type / Scope**: E2E test, selected by the `device` project by file name.
-- **Proposed Changes**: "user can add an expense in the installed app on the phone": calls `runInstalledPwaJourney({ context: devicePage.context(), page: devicePage, isStandaloneExpected: true, isOfflineReloadSupported: false })`.
+- **Proposed Changes**: "user can add an expense in the installed app on the phone": calls `runInstalledPwaJourney({ context: devicePage.context(), page: devicePage, isStandaloneExpected: true, isOfflineReloadSupported: false, isTouchSupported: false })`.
 
 #### 37. `tests/support/installed-pwa.ts` and `tests/e2e/pwa-webkit-mobile.spec.ts` (Modify)
 
 - **Type / Scope**: Test support.
-- **Proposed Changes**: Replace `isWebkit` with `isStandaloneExpected` (guards the standalone check) and `isOfflineReloadSupported` (guards the offline step) in `InstalledPwaHandle` and `runInstalledPwaJourney`. `launchChromiumInstalledPwa` returns both `true`; `launchWebkitInstalledPwa` returns both `false`. Update the comments that name `isWebkit` (`installed-pwa.ts:29, 55, 119-120`; `pwa-webkit-mobile.spec.ts:8`).
+- **Proposed Changes**: Replace `isWebkit` in `InstalledPwaHandle` and `runInstalledPwaJourney` with three flags: `isStandaloneExpected` (guards the standalone check), `isOfflineReloadSupported` (guards the offline step) and `isTouchSupported` (when false, the journey's two `tap()` calls, `installed-pwa.ts:101,106`, become `click()`). `launchChromiumInstalledPwa` returns all three `true`; `launchWebkitInstalledPwa` returns `isStandaloneExpected: false`, `isOfflineReloadSupported: false`, `isTouchSupported: true` (the iPhone 14 profile has touch). Update the comments that name `isWebkit` (`installed-pwa.ts:29, 55, 119-120`; `pwa-webkit-mobile.spec.ts:8`).
 
 #### 38. `playwright.config.ts` (Modify)
 
 - **Type / Scope**: Test configuration.
-- **Proposed Changes**: Append the `device` project from the Technical Plan §3 table (`testMatch: /pwa-device\.spec\.ts/`, `workers: 1`) only when `E2E_DEVICE` is set.
+- **Proposed Changes**: Append the `device` project from the §3 table (`testMatch: /pwa-device\.spec\.ts/`, `workers: 1`) only when `E2E_DEVICE` is set.
 
 #### 39. `package.json` (Modify)
 
@@ -901,19 +1011,21 @@ Each failure measured on 2026-11-28 is fixed in this PR. Causes were found by re
 #### 40. `README.md` (Modify)
 
 - **Type / Scope**: Documentation.
-- **Proposed Changes**: Phone runbook: `adb` installed (`brew install android-platform-tools`), USB debugging on, "File transfer" USB mode (MIDI mode hides ADB), staging PWA installed from Brave and open, phone unlocked, then `bun run test:e2e:device`.
+- **Proposed Changes**: Phone runbook: `adb` installed (`brew install android-platform-tools`), USB debugging on, "File transfer" USB mode (MIDI mode hides ADB), staging PWA installed from Brave and open, phone unlocked. Check that Brave's DevTools socket is visible (`adb shell cat /proc/net/unix | grep devtools_remote` prints a line), then run `bun run test:e2e:device`.
 
 ### Verification Plan
 
 - **Compilation/Build**: `bun run build` on every PR.
 - **Unit Tests**: `bun run test` (Vitest). From PR 2, `src/content/releaseNotes.test.ts` must pass; check it fails when one annotation is removed (local, not committed).
-- **Static Analysis & Linting**: `bun run check` and `bun run lint` on every PR; the e2e storage guard stays green and its exemption list in `vite.config.ts` only shrinks.
-- **E2E, every PR**: the `chromium` and `webkit` matrix jobs green. PR 1: a deliberately failing local test leaves a trace in `playwright-report/`. PR 3: `playwright test --list` per project shows `@desktop` tests only under `chromium-desktop`, `@webkit-skip` tests under `chromium-mobile` but not `webkit-mobile`, and each project-only spec only under its project; `git diff | grep -n "@webkit-skip"` shows a reason comment on the line above each tag. PR 4: PR Checks still passes with no new permission in `pr-checks.yml`.
-- **E2E, staging (PR 4)**: the dispatch on the PR 4 branch deploys, runs the full suite against the deploy URL and posts no status. After merge, the first `main` run passes `security-headers.spec.ts` and the `client_id` check against the deploy URL, and `e2e/staging` shows `success` on the commit with a link to the run. Two pushes in quick succession leave the first commit at `error` "superseded by a newer commit".
+- **Static Analysis & Linting**: `bun run check` and `bun run lint` on every PR. The e2e storage guard (`no-restricted-globals` and `no-restricted-imports` on `tests/e2e/**` in `vite.config.ts`) stays green, and its exemption list only shrinks.
+- **E2E, PRs 0–2**: PR Checks green. PR 1: a deliberately failing local test leaves a trace in `playwright-report/`.
+- **E2E, PR 3**: the `chromium` and `webkit` jobs green. `playwright test --list` per project shows `@desktop` tests only under `chromium-desktop`, and each project-only spec only under its project. The two WebKit skips (item 16) show as skipped in `webkit-mobile`, with their reasons in the report. The PR description holds the rerun results.
+- **E2E, PR 4 on its PR**: PR Checks still passes, with no new permission in `pr-checks.yml`; the `client_id` check doesn't run there.
+- **E2E, staging (PR 4)**: the dispatch on the PR 4 branch deploys, runs the suite against `https://<deploy_id>--gamma-expense-tracker.netlify.app` and posts no status. After merge, the first `main` run passes `security-headers.spec.ts` and the `client_id` check against that URL, and `e2e/staging` shows `success` on the commit with a link to the run. A run cancelled by hand leaves its commit at `error` "run cancelled". The next release commit's run skips `deploy`, `e2e` and `report`, and posts no status.
 - **Release gate (PR 4)**: on the next release, `update-release.yml` logs the `e2e/staging` state it read for the parent commit; with a failing or missing status it stops before `git push`, and `release` stays where it was.
 - **Real Google (PR 5)**: `bun run test:e2e:google` passes locally twice in a row (the stored token survives Unlink).
 - **Phone (PR 6)**: `bun run test:e2e:device` passes with the staging PWA open, and `adb forward --list` is empty afterwards. With only the production PWA open, it stops with the "Open the ExTrack PWA installed from …" message; the expense count on the production app's Home screen is the same before and after.
-- **Coverage requirement**: every release-note id annotated, `fixme`, or listed as untested (enforced by item 7). No percentage target.
+- **Coverage requirement**: every release-note id annotated or listed as untested (enforced by item 7). No percentage target.
 
 ---
 
