@@ -28,6 +28,10 @@ const pwaPlugin = VitePWA({
   },
 });
 
+// E2E specs may not touch these; see the tests/e2e/** lint override.
+const STORAGE_GLOBALS = ["indexedDB", "localStorage", "sessionStorage"];
+const STORAGE_MESSAGE = "Assert on screen or in an exported file; seed via tests/support/db.ts.";
+
 // https://viteplus.dev/config/
 export default defineConfig(({ mode }) => {
   return {
@@ -227,6 +231,60 @@ export default defineConfig(({ mode }) => {
             "react/only-export-components": "off",
           },
           plugins: ["typescript", "react"],
+        },
+        // E2E specs check results on screen or in exported files, never in app storage, so a
+        // storage swap (IndexedDB → SQLite) only rewrites tests/support. Seed via tests/support/db.ts.
+        {
+          files: ["tests/e2e/**"],
+          rules: {
+            "no-restricted-globals": [
+              "error",
+              ...STORAGE_GLOBALS.map((name) => ({ name, message: STORAGE_MESSAGE })),
+            ],
+            // Same names reached through a global object, e.g. `window.localStorage`.
+            "no-restricted-properties": [
+              "error",
+              ...["window", "globalThis", "self"].flatMap((object) =>
+                STORAGE_GLOBALS.map((property) => ({ object, property, message: STORAGE_MESSAGE })),
+              ),
+            ],
+            "no-restricted-imports": [
+              "error",
+              {
+                paths: [
+                  {
+                    name: "../support/db",
+                    importNames: ["readExpenses"],
+                    message:
+                      "Assert on screen or in an exported file, not by reading the database.",
+                  },
+                ],
+              },
+            ],
+          },
+        },
+        // ponytail: specs that already touch storage. This list may only shrink: drop a file
+        // once its storage reads are replaced, never add one.
+        {
+          files: [
+            "tests/e2e/backup-reminder.spec.ts",
+            "tests/e2e/bulk-add.spec.ts",
+            "tests/e2e/categories.spec.ts",
+            "tests/e2e/csv-import.spec.ts",
+            "tests/e2e/data-loss.spec.ts",
+            "tests/e2e/data-management.spec.ts",
+            "tests/e2e/drive-oauth.spec.ts",
+            "tests/e2e/expense-crud.spec.ts",
+            "tests/e2e/receipt-photo.spec.ts",
+            "tests/e2e/settings.spec.ts",
+            "tests/e2e/tags.spec.ts",
+            "tests/e2e/whats-new.spec.ts",
+          ],
+          rules: {
+            "no-restricted-globals": "off",
+            "no-restricted-properties": "off",
+            "no-restricted-imports": "off",
+          },
         },
       ],
     },
