@@ -60,9 +60,10 @@ exists.
 
 EGM artifact directory: docs/features/designs
 
-- One folder per feature, `docs/features/designs/<feature>-review/`, holds the
-  brainstorm brief (`concepts_brief.md`), `design_draft.md`, and every reviewer
-  report and resolution.
+- Work in `docs/features/designs/<feature>-review/` while a design is drafted
+  and reviewed. Commit only the brainstorm brief (`concepts_brief.md`) from
+  that folder; drafts, reviewer reports, resolutions and saved sources stay
+  uncommitted.
 - The finished design document goes to `docs/features/designs/<feature>.md`.
 - Never write EGM artifacts to the repository root. Pass the brief's path to
   `egm-draft`, which otherwise looks for `./concepts_brief.md`.

@@ -27,7 +27,7 @@ The design also adds three things the suite cannot do today:
 - the lint guard (`vite.config.ts`): specs in `tests/e2e/**` may not use `indexedDB`, `localStorage`, `sessionStorage` or import `readExpenses`; 12 existing specs are exempt, and that list may only shrink;
 - removal of the Chrome standalone spec, and the Safari spec renamed to `pwa-webkit-mobile.spec.ts` (project `webkit-mobile-pwa`).
 
-The brainstorm brief, with both review rounds, is [`concepts_brief.md`](./e2e-journey-catalog-review/concepts_brief.md).
+The brainstorm brief is [`concepts_brief.md`](./e2e-journey-catalog-review/concepts_brief.md).
 
 ### Terms
 
@@ -590,10 +590,10 @@ The author decided each alternative below, during the brainstorm ([`concepts_bri
 
 ## Additional Resources
 
-- Brainstorm brief and both review rounds: [`concepts_brief.md`](./e2e-journey-catalog-review/concepts_brief.md). Review reports: [`consolidated_review_report.md`](./e2e-journey-catalog-review/consolidated_review_report.md), [`goldfish_review_report.md`](./e2e-journey-catalog-review/goldfish_review_report.md). Re-audit: [`reaudit_consolidated_report.md`](./e2e-journey-catalog-review/reaudit_consolidated_report.md).
+- Brainstorm brief: [`concepts_brief.md`](./e2e-journey-catalog-review/concepts_brief.md).
 - PostHog, project 549317, last 90 days to 2026-11-28: device and browser breakdown quoted in Alternatives 7–11.
 - [Playwright locators](https://playwright.dev/docs/locators), [Playwright best practices](https://playwright.dev/docs/best-practices).
-- [Netlify deploy notifications](https://docs.netlify.com/deploy/deploy-notifications/), [Netlify forum: checks only for PR deploys](https://answers.netlify.com/t/netlify-github-checks-are-not-published-for-direct-commits/131255), [Netlify CLI `deploy`](https://cli.netlify.com/commands/deploy/). Saved copies in [`sources/`](./e2e-journey-catalog-review/sources/).
+- [Netlify deploy notifications](https://docs.netlify.com/deploy/deploy-notifications/), [Netlify forum: checks only for PR deploys](https://answers.netlify.com/t/netlify-github-checks-are-not-published-for-direct-commits/131255), [Netlify CLI `deploy`](https://cli.netlify.com/commands/deploy/).
 
 ## Future Improvements
 
@@ -613,12 +613,7 @@ Seven pull requests, in order. Each PR merges only with PR Checks green (from PR
 
 ### PR 0: `chore/e2e-pr-filter-lint-guard`
 
-The branch holds these commits; push it, then open the PR:
-
-- e2e tooling: `a14b6e3` (PR filter), `bf080ae` (lint guard), `49137da` (Chrome spec removed, Safari spec renamed to WebKit), `f18b8fb` (README testing section, item 1);
-- design: `717c91f` (brief), `b4ed0ce` (this design and its working draft), `549a253` (first review reports and fixes), `7740839` (review decisions), `1aaec4b` (re-audit reports), plus the commit that applies the re-audit resolutions;
-- `a7ae909` (EGM artifact path in `AGENTS.md`);
-- receipt-photo fix and backup test and docs: `187b7d4`, `e7c7d44`, `d21ec6b`.
+PR #110 (`chore/e2e-pr-filter-lint-guard`): the PR filter in `pr-checks.yml`, the storage lint guard in `vite.config.ts`, the Chrome PWA spec removed and the Safari spec renamed to `pwa-webkit-mobile.spec.ts`, the README testing section (item 1), this design and its brief, and the EGM artifact rule in `AGENTS.md`.
 
 #### 1. `README.md` (Modify)
 
