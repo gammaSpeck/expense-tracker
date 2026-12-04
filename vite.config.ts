@@ -28,6 +28,10 @@ const pwaPlugin = VitePWA({
   },
 });
 
+// E2E specs may not touch these; see the tests/e2e/** lint override.
+const STORAGE_GLOBALS = ["indexedDB", "localStorage", "sessionStorage"];
+const STORAGE_MESSAGE = "Assert on screen or in an exported file; seed via tests/support/db.ts.";
+
 // https://viteplus.dev/config/
 export default defineConfig(({ mode }) => {
   return {
@@ -235,10 +239,14 @@ export default defineConfig(({ mode }) => {
           rules: {
             "no-restricted-globals": [
               "error",
-              ...["indexedDB", "localStorage", "sessionStorage"].map((name) => ({
-                name,
-                message: "Assert on screen or in an exported file; seed via tests/support/db.ts.",
-              })),
+              ...STORAGE_GLOBALS.map((name) => ({ name, message: STORAGE_MESSAGE })),
+            ],
+            // Same names reached through a global object, e.g. `window.localStorage`.
+            "no-restricted-properties": [
+              "error",
+              ...["window", "globalThis", "self"].flatMap((object) =>
+                STORAGE_GLOBALS.map((property) => ({ object, property, message: STORAGE_MESSAGE })),
+              ),
             ],
             "no-restricted-imports": [
               "error",
@@ -274,6 +282,7 @@ export default defineConfig(({ mode }) => {
           ],
           rules: {
             "no-restricted-globals": "off",
+            "no-restricted-properties": "off",
             "no-restricted-imports": "off",
           },
         },
