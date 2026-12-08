@@ -18,7 +18,7 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       startsWith(github.event.head_commit.message, 'feat') ||
       startsWith(github.event.head_commit.message, 'fix') ||
-      github.event.head_commit.author.email == '49699333+dependabot[bot]@users.noreply.github.com'
+      github.event.head_commit.author.name == 'dependabot[bot]'
     runs-on: ubuntu-slim
     steps:
       - name: Checkout repository
