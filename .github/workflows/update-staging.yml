@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   deploy_staging:
-    # Squash merges keep the PR author, so Dependabot PRs land with its noreply email; deploy them so
+    # Squash merges keep the PR author, so Dependabot PRs land as author dependabot[bot]; deploy them so
     # dependency bumps get tested on staging. Other chore commits still skip.
     if: >-
       github.event_name == 'workflow_dispatch' ||
