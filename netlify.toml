@@ -1,8 +1,10 @@
 # SPA routing is handled by public/_redirects.
-# This file pins the build command (Node comes from .node-version) and carries security response headers.
+# This file pins the build command (clean install, then build; Node comes from .node-version) and carries security response headers.
 
 [build]
-  command = "bun run build"
+  # Clean install every build: Netlify's restored node_modules cache + bun's incremental install
+  # dropped lovable-tagger's nested tailwindcss@3, failing every staging build from 2026-12-04. Costs ~2s.
+  command = "rm -rf node_modules && bun install --frozen-lockfile && bun run build"
   publish = "dist"
 
 [[headers]]
